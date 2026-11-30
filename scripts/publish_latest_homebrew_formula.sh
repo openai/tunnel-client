@@ -68,12 +68,26 @@ eval "$("${RELEASE_TAG_SCRIPT}" parse "${release_tag}")"
 
 token_json_file="${OPENAI_GITHUB_INSTALLATION_TOKEN_FILE:-}"
 token_json="${OPENAI_GITHUB_INSTALLATION_TOKEN_JSON:-}"
+refresh_command="${OPENAI_GITHUB_INSTALLATION_TOKEN_FILE_REFRESH_COMMAND:-}"
+unset OPENAI_GITHUB_INSTALLATION_TOKEN_FILE_REFRESH_COMMAND
 if [[ -n "${token_json_file}" ]]; then
+  refreshed_token_file="${tmp_dir}/installation-token.json"
+  if [[ -n "${refresh_command}" ]]; then
+    if "${refresh_command}" "${refreshed_token_file}" >/dev/null; then
+      token_json_file="${refreshed_token_file}"
+    else
+      refresh_status=$?
+      case "${refresh_status}" in
+        130|143) exit "${refresh_status}" ;;
+      esac
+    fi
+  fi
   [[ -r "${token_json_file}" ]] ||
     die "GitHub installation token file is not readable: ${token_json_file}"
   github_token="$(
     jq -er '.token | select(type == "string" and length > 0)' "${token_json_file}"
   )" || die "GitHub installation token JSON does not contain a token"
+  rm -f "${refreshed_token_file}"
 elif [[ -n "${token_json}" ]]; then
   github_token="$(
     printf '%s' "${token_json}" |
@@ -86,7 +100,7 @@ unset OPENAI_GITHUB_INSTALLATION_TOKEN_FILE
 unset OPENAI_GITHUB_INSTALLATION_TOKEN_JSON
 unset token_json_file
 unset token_json
-if [[ "${GITHUB_ACTIONS:-}" == "true" ]]; then
+if [[ "${GITHUB_ACTIONS:-}" == "true" && -z "${refresh_command}" ]]; then
   echo "::add-mask::${github_token}"
 fi
 

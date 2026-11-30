@@ -68,7 +68,7 @@ chmod +x "${tmp_dir}/scripts/generate_homebrew_formula.sh"
 cat > "${tmp_dir}/scripts/publish_homebrew_formula.sh" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
-[[ "${GH_TOKEN:-}" == "installation-token" ]] || exit 1
+[[ "${GH_TOKEN:-}" == "${EXPECTED_INSTALLATION_TOKEN:-installation-token}" ]] || exit 1
 printf '%s\n' "$*" > "${PUBLISHER_LOG}"
 printf '%s\n' 'status=created' 'branch=tunnel-client-1.2.3'
 EOF
@@ -155,6 +155,39 @@ assert_contains "$(<"${CURL_LOG}")" '--config'
 if grep -Fq 'read-token' "${CURL_LOG}"; then
   fail "release read token must not appear in curl arguments"
 fi
+
+cat > "${tmp_dir}/bin/refresh-token" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ "${REFRESH_STATUS}" != "0" ]]; then
+  exit "${REFRESH_STATUS}"
+fi
+printf '%s\n' '{"token":"refreshed-test-token"}' > "$1"
+EOF
+chmod +x "${tmp_dir}/bin/refresh-token"
+
+for refresh_status in 0 1 124 143; do
+  expected_token=installation-token
+  if [[ "${refresh_status}" == "0" ]]; then
+    expected_token=refreshed-test-token
+  fi
+  rm -f "${PUBLISHER_LOG}"
+  status=0
+  output="$(
+    PATH="${tmp_dir}/bin:${PATH}" \
+      OPENAI_GITHUB_INSTALLATION_TOKEN_FILE="${token_json_file}" \
+      OPENAI_GITHUB_INSTALLATION_TOKEN_FILE_REFRESH_COMMAND="${tmp_dir}/bin/refresh-token" \
+      EXPECTED_INSTALLATION_TOKEN="${expected_token}" REFRESH_STATUS="${refresh_status}" GITHUB_ACTIONS=true \
+      "${tmp_dir}/scripts/publish_latest_homebrew_formula.sh" 2>&1
+  )" || status=$?
+  if [[ "${refresh_status}" == "143" ]]; then
+    [[ "${status}" == "143" && ! -e "${PUBLISHER_LOG}" ]] || fail "token refresh cancellation must stop publication"
+  else
+    [[ "${status}" == "0" ]] || fail "publication with refresh status ${refresh_status} failed: ${output}"
+    assert_contains "${output}" 'status=created'
+  fi
+  [[ "${output}" != *"${expected_token}"* ]] || fail "installation token appeared in logs"
+done
 
 export CURL_RELEASE_JSON='{"tag_name":"v1.2.3-rc.1","draft":false,"prerelease":true,"published_at":"2026-08-10T00:00:00Z"}'
 assert_fails_with "latest GitHub release is a prerelease" env PATH="${tmp_dir}/bin:${PATH}" OPENAI_GITHUB_INSTALLATION_TOKEN_JSON='{"token":"installation-token"}' "${tmp_dir}/scripts/publish_latest_homebrew_formula.sh"
