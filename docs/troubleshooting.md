@@ -161,14 +161,17 @@ If you are debugging why `/readyz` is failing or why the client never becomes
     reachable but requires auth during `initialize`.
   - `200 ready (mcp startup probe timed out: ...)` when the probe times out but
     startup should continue.
-- For a Kubernetes sidecar or other local listener that can bind after
-  `tunnel-client` starts, set `MCP_STARTUP_WAIT_TIMEOUT` to a positive
-  duration. During that window, pre-connect `connection refused` and missing
-  Unix-socket failures keep readiness pending and delay the first control-plane
-  poll. If the wait expires, the client stops waiting for the MCP probe and
-  keeps `/readyz` non-ready. In standard runtimes, unscoped pollers and scopes
-  including Harpoon still require successful startup catalog completion
-  before polling.
+- For a Kubernetes sidecar, Docker Swarm service, or other local listener that
+  can bind after `tunnel-client` starts, set `MCP_STARTUP_WAIT_TIMEOUT` to a
+  positive duration. During that window, pre-connect DNS not-found (`no such
+  host`), `connection refused`, and missing Unix-socket failures keep
+  readiness pending and delay the first control-plane poll. If the wait
+  expires, the client stops waiting for the MCP probe and keeps `/readyz`
+  non-ready. In standard runtimes, unscoped pollers and scopes including Harpoon
+  still require successful startup catalog completion before polling. The wait
+  does not make DNS failures fatal to the process. If the wait expires,
+  restart tunnel-client after the MCP server's name and listener become
+  available; the one-time startup probe does not resume.
 - If the process is live but `/readyz` stays non-`200`, check logs for:
   - OAuth discovery failures
   - control-plane connectivity errors

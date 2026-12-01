@@ -784,10 +784,10 @@ routing, streaming, OAuth discovery, and common setup pitfalls, see
   - Default: `0s` (disabled)
   - When positive for an HTTP-streamable `main` MCP binding, tunnel-client
     delays its first control-plane poll and OAuth discovery until the
-    MCP initialization probe completes. It retries pre-connect `connection
-    refused`, missing Unix-socket errors, and HTTP `429`/`5xx` during this
-    window. Authentication-required responses such as `401 Unauthorized`
-    complete the probe without retrying.
+    MCP initialization probe completes. It retries pre-connect DNS not-found
+    (`no such host`), `connection refused`, missing Unix-socket errors, and
+    HTTP `429`/`5xx` during this window. Authentication-required responses such
+    as `401 Unauthorized` complete the probe without retrying.
   - Without this optional listener wait, HTTP `429`/`5xx` initialization
     responses retry in the background with backoff capped at 30 seconds.
     Readiness stays pending until the probe settles; other default probe
@@ -796,7 +796,12 @@ routing, streaming, OAuth discovery, and common setup pitfalls, see
     requires successful startup catalog completion when it is unscoped or its
     scope includes `harpoon`. Initialization retries never replay tunneled MCP
     commands. See [Supervising startup](health.md#supervising-startup) for the
-    relationship between this wait, readiness, and polling.
+    relationship between this wait, readiness, and polling. Initialization
+    retries for DNS not-found require this positive wait; other DNS failures
+    remain terminal to the probe.
+    Expiry does not exit the process or restart the one-time probe. Restart
+    tunnel-client after correcting a hostname or bringing the server online
+    if the wait has already expired.
 - **Max concurrent requests**
   - Flag: `--mcp.max-concurrent-requests`
   - Env: `MCP_MAX_CONCURRENT_REQUESTS`

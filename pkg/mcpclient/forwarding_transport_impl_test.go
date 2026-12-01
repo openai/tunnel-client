@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -880,4 +882,27 @@ func waitForTerminationResult(t *testing.T, result <-chan terminationResult) ter
 		t.Fatal("timed out waiting for session termination result")
 		return terminationResult{}
 	}
+}
+
+func TestForwardedDNSFailureIsNotReplayed(t *testing.T) {
+	t.Parallel()
+
+	endpoint := mustParseURL(t, "http://node:5050/mcp")
+	dnsErr := &net.DNSError{Err: "no such host", Name: "node", IsNotFound: true}
+	var requests atomic.Int32
+	httpClient := &http.Client{Transport: internal.NewForwardingRoundTripper(testRoundTripperFunc(func(*http.Request) (*http.Response, error) {
+		requests.Add(1)
+		return nil, &net.OpError{Op: "dial", Net: "tcp", Err: dnsErr}
+	}), endpoint)}
+	transport := NewForwardingTransport(&mcp.StreamableClientTransport{Endpoint: endpoint.String(), HTTPClient: httpClient})
+	conn, err := transport.Connect(context.Background())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+
+	result, err := conn.Write(context.Background(), nil, &jsonrpc.Request{
+		ID: mustMakeID(t, "dns-tool-call"), Method: "tools/call",
+	})
+	require.Error(t, err)
+	require.Zero(t, result.StatusCode)
+	require.EqualValues(t, 1, requests.Load(), "a forwarded command must not inherit startup discovery retries")
 }

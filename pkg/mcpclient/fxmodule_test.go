@@ -13,6 +13,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -1050,6 +1051,27 @@ func TestIsRetryableStartupProbeError(t *testing.T) {
 			want: false,
 		},
 		{
+			name: "wrapped DNS not found",
+			err:  &url.Error{Op: "Post", URL: "http://node:5050/mcp", Err: &net.OpError{Op: "dial", Net: "tcp", Err: &net.DNSError{IsNotFound: true}}},
+			want: true,
+		},
+		{
+			name: "DNS timeout",
+			err:  &net.DNSError{Err: "no such host", IsTimeout: true},
+		},
+		{
+			name: "temporary DNS failure",
+			err:  &net.DNSError{IsTemporary: true},
+		},
+		{
+			name: "untyped DNS message",
+			err:  errors.New("lookup node: no such host"),
+		},
+		{
+			name: "HTTP response wins over wrapped DNS failure",
+			err:  NewProbeHTTPStatusError(http.StatusForbidden, &net.DNSError{IsNotFound: true}),
+		},
+		{
 			name: "non-retryable failure",
 			err:  errors.New("tls handshake failed"),
 			want: false,
@@ -1138,4 +1160,126 @@ func mustParseURL(t *testing.T, raw string) *url.URL {
 		t.Fatalf("parse URL %q: %v", raw, err)
 	}
 	return parsed
+}
+
+func TestStartupProbeCapturedDNSNotFound(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name         string
+		waitTimeout  time.Duration
+		expire       bool
+		flattenCause bool
+	}{
+		{name: "recovers", waitTimeout: time.Minute},
+		{name: "expires", waitTimeout: time.Minute, expire: true},
+		{name: "zero wait"},
+		{name: "recovers with flattened SDK cause", waitTimeout: time.Minute, flattenCause: true},
+		{name: "expires with flattened SDK cause", waitTimeout: time.Minute, expire: true, flattenCause: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			server := mcp.NewServer(&mcp.Implementation{Name: "startup-test", Version: "1"}, nil)
+			httpServer := httptest.NewServer(mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server {
+				return server
+			}, nil))
+			t.Cleanup(httpServer.Close)
+			endpoint := mustParseURL(t, httpServer.URL)
+			dnsErr := &net.DNSError{Err: "no such host", Name: "node", Server: "127.0.0.11:53", IsNotFound: true}
+			transportErr := &net.OpError{Op: "dial", Net: "tcp", Err: dnsErr}
+			var reachable atomic.Bool
+			var failedInitializes atomic.Int32
+			httpClient := &http.Client{Transport: internal.NewForwardingRoundTripper(testRoundTripperFunc(func(req *http.Request) (*http.Response, error) {
+				if !reachable.Load() {
+					if req.Body != nil {
+						var message struct{ Method string }
+						_ = json.NewDecoder(req.Body).Decode(&message)
+						_ = req.Body.Close()
+						if message.Method == "initialize" {
+							failedInitializes.Add(1)
+						}
+					}
+					return nil, transportErr
+				}
+				return httpServer.Client().Transport.RoundTrip(req)
+			}), endpoint)}
+			client := mcp.NewClient(&mcp.Implementation{Name: "probe-test", Version: "1"}, nil)
+			transport := &mcp.StreamableClientTransport{Endpoint: endpoint.String(), HTTPClient: httpClient}
+			state := NewProbeState()
+			attempts, retries := 0, 0
+			var sdkErr, capturedErr error
+			runStartupProbeWithRetry(context.Background(), startupProbeRetryOptions{
+				waitTimeout:  tc.waitTimeout,
+				probeTimeout: 5 * time.Second,
+				wait: func(ctx context.Context, _ time.Duration) error {
+					retries++
+					if state.IsDone() {
+						t.Error("DNS failure settled readiness before the startup wait completed")
+					}
+					if _, ok := ctx.Deadline(); !ok {
+						t.Error("DNS retry has no bounded deadline")
+					}
+					if tc.expire {
+						return context.DeadlineExceeded
+					}
+					reachable.Store(true)
+					return nil
+				},
+			}, func(ctx context.Context) (probeSession, error) {
+				attempts++
+				session, err := connectStartupProbe(ctx, func(ctx context.Context) (probeSession, error) {
+					session, err := client.Connect(ctx, transport, nil)
+					if err != nil {
+						if tc.flattenCause {
+							// Older SDK versions retain the message but discard causes.
+							err = errors.New(err.Error())
+						}
+						sdkErr = err
+					}
+					return session, err
+				})
+				if err != nil {
+					capturedErr = err
+				}
+				return session, err
+			}, nil, state)
+
+			if sdkErr == nil || capturedErr == nil || sdkErr.Error() != capturedErr.Error() {
+				t.Fatalf("SDK message not preserved: SDK=%v captured=%v", sdkErr, capturedErr)
+			}
+			if !strings.Contains(sdkErr.Error(), `calling "initialize"`) || !strings.Contains(sdkErr.Error(), "no such host") {
+				t.Fatalf("expected real SDK initialize failure, got %v", sdkErr)
+			}
+			var sdkDNS *net.DNSError
+			t.Logf("SDK initialize error (typed DNS cause=%t): %v", errors.As(sdkErr, &sdkDNS), sdkErr)
+			var gotDNS *net.DNSError
+			if !errors.As(capturedErr, &gotDNS) || gotDNS != dnsErr {
+				t.Fatalf("captured probe lost typed DNS cause: %v", capturedErr)
+			}
+			_, err, done := state.Wait(0)
+			if !done {
+				t.Fatal("probe did not settle")
+			}
+			if tc.waitTimeout == 0 {
+				if attempts != 1 || retries != 0 || !errors.Is(err, dnsErr) {
+					t.Fatalf("zero-wait probe: attempts=%d retries=%d err=%v", attempts, retries, err)
+				}
+			} else if tc.expire {
+				if attempts != 1 || retries != 1 || !IsStartupWaitTimeoutError(err) || !errors.Is(err, dnsErr) {
+					t.Fatalf("expired probe: attempts=%d retries=%d err=%v", attempts, retries, err)
+				}
+				// ProbeState is one-shot: later DNS recovery must not hide expiry.
+				state.Set(nil)
+				if _, terminalErr, _ := state.Wait(0); terminalErr != err {
+					t.Fatal("late recovery overwrote terminal startup failure")
+				}
+			} else if attempts != 2 || retries != 1 || err != nil {
+				t.Fatalf("recovered probe: attempts=%d retries=%d err=%v", attempts, retries, err)
+			}
+			if failedInitializes.Load() != 1 {
+				t.Fatalf("failed initialize requests = %d, want 1", failedInitializes.Load())
+			}
+		})
+	}
 }

@@ -838,10 +838,16 @@ plugin installed by `tunnel-client codex plugin install`.
   replicas only when they use the same tunnel ID and control-plane runtime API
   key; the startup-only digest is a comparison aid, not convergence
   enforcement.
-- For sidecar deployments whose local MCP listener may bind after
-  `tunnel-client` starts, the optional `MCP_STARTUP_WAIT_TIMEOUT` gate delays
-  the first control-plane poll and OAuth discovery until the main MCP listener
-  is reachable.
+- For sidecar or Docker Swarm deployments whose MCP hostname or listener may
+  become available after `tunnel-client` starts, the optional
+  `MCP_STARTUP_WAIT_TIMEOUT` gate delays the first control-plane poll and
+  OAuth discovery while the main MCP probe retries DNS not-found, connection
+  refusal, a missing Unix socket, or HTTP `429`/`5xx`. The gate releases when
+  the probe settles, including on expiry. Expiry leaves readiness non-ready
+  and does not exit the process; restart the client after the server becomes
+  available if that window has expired. See [startup listener
+  wait](docs/configuration.md#mcp-server) for polling gates and the unchanged
+  default behavior.
 - For OAuth auth-server handling, `authorization_servers[0]` from PRMD is the
   only source of truth and metadata fetch target.
 - OAuth discovery trusts the configured MCP origin by default. Before upgrading

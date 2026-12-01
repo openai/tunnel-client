@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -436,6 +437,10 @@ func isRetryableStartupProbeError(err error, retryUnixSocketENOENT bool) bool {
 		return isRetryableStartupProbeHTTPError(err)
 	}
 	if errors.Is(err, syscall.ECONNREFUSED) {
+		return true
+	}
+	var dnsErr *net.DNSError
+	if errors.As(err, &dnsErr) && dnsErr.IsNotFound {
 		return true
 	}
 	return retryUnixSocketENOENT && errors.Is(err, syscall.ENOENT)
