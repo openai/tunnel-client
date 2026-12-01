@@ -4,14 +4,28 @@ on:
   pull_request:
     paths:
       - .github/workflows/homebrew-formula-smoke.yml
+      - .github/workflows/release.yml
       - pkg/version/VERSION
+      - tunnel_client_releases.yaml
+      - Makefile
+      - go.mod
+      - go.sum
+      - scripts/releasecatalog/**
+      - scripts/release_tag.sh
       - scripts/generate_homebrew_formula.sh
       - scripts/homebrew_service_smoke.py
   push:
     branches: [master]
     paths:
       - .github/workflows/homebrew-formula-smoke.yml
+      - .github/workflows/release.yml
       - pkg/version/VERSION
+      - tunnel_client_releases.yaml
+      - Makefile
+      - go.mod
+      - go.sum
+      - scripts/releasecatalog/**
+      - scripts/release_tag.sh
       - scripts/generate_homebrew_formula.sh
       - scripts/homebrew_service_smoke.py
   workflow_dispatch:
@@ -30,6 +44,13 @@ jobs:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+      - name: Check catalog against published GitHub Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: make verify-release-catalog
       - name: Derive release metadata
         id: release_meta
         env:

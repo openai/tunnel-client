@@ -64,6 +64,8 @@ RUNTIME_CLOUDFLARED_STAGE_LICENSE_NAME := $(RUNTIME_CLOUDFLARED_TARGET)-$(OS)-$(
 
 .PHONY: all help fmt test test-go-race test-runtime test-runtime-release-archive runtime-container-compatibility runtime-k8s-compatibility clean clean-client clean-go-cache clean-runtime build-image build-image-runtime build-image-runtime-cloudflared mod-tidy admin-ui admin-ui-test release-source-version release-tag end-user-guide-screenshots end-user-guide-html end-user-guide-slides tunnel-client-runtime tunnel-client-runtime-cloudflared runtime runtime-cloudflared sbom sbom-runtime sbom-runtime-cloudflared sbom-baselines verify-sbom-baselines verify-license-reports
 
+.PHONY: check-release-catalog sync-release-catalog verify-release-catalog
+
 # Keep an explicit mixed-goal invocation such as make -j all tunnel-client from
 # racing all's clean/tidy/format phase against a sibling goal. The default
 # no-goal make invocation and all's recursive final phase still use the bounded
@@ -139,7 +141,7 @@ help:
 test: admin-ui-test
 	$(MAKE) test-go-race
 
-test-go-race:
+test-go-race: check-release-catalog
 	go test -race -trimpath $(if $(GO_TEST_PACKAGE_JOBS),-p="$(GO_TEST_PACKAGE_JOBS)") ./...
 
 test-runtime: runtime runtime-cloudflared test-runtime-release-archive
@@ -189,12 +191,36 @@ end-user-guide-html:
 end-user-guide-slides:
 	./scripts/render_end_user_guide_slides.sh
 
+packaged_catalog_hook := $(wildcard manage/release_catalog.sh)
+ifneq ($(packaged_catalog_hook),)
+sync_packaged_release_catalog = sh $(packaged_catalog_hook) sync
+
+check-release-catalog verify-release-catalog release-tag: check-packaged-release-catalog
+
+.PHONY: check-packaged-release-catalog
+check-packaged-release-catalog:
+	@sh $(packaged_catalog_hook) check
+endif
+
+check-release-catalog:
+	@go run ./scripts/releasecatalog check
+
+sync-release-catalog:
+	@go run ./scripts/releasecatalog sync
+	@$(sync_packaged_release_catalog)
+
+verify-release-catalog:
+	@go run ./scripts/releasecatalog verify
+
 release-source-version:
 	@if [ -z "$(VERSION)" ]; then \
 		echo "usage: make release-source-version VERSION=1.2.3"; \
 		exit 1; \
 	fi
+	@./scripts/release_tag.sh make "$(VERSION)" >/dev/null
+	@go run ./scripts/releasecatalog stage "$(VERSION)"
 	@./scripts/release_tag.sh set-source-version "$(VERSION)"
+	@$(sync_packaged_release_catalog)
 
 release-tag:
 	@if [ -z "$(VERSION)" ]; then \
@@ -202,6 +228,7 @@ release-tag:
 		exit 1; \
 	fi
 	@./scripts/release_tag.sh check-source-version "$(VERSION)"
+	@go run ./scripts/releasecatalog tag "v$(VERSION)"
 	@./scripts/release_tag.sh make "$(VERSION)"
 
 $(TARGET): clean-client | $(dir $(BIN))

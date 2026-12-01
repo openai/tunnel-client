@@ -189,6 +189,8 @@ If your shell does not load them automatically, follow
 For Docker, Kubernetes, or VM deployments, see
 [`docs/deployment/overview.md`](docs/deployment/overview.md).
 
+Release maintainers update the Formula and [stable release catalog](#stable-release-catalog) together.
+
 To generate the shareable guide output locally:
 
 ```bash
@@ -433,6 +435,30 @@ scanner:
 That command proves the checkout's three baseline documents match
 `compliance/sbom-baseline-manifest.json` and parse as SPDX 2.3. It does not
 prove that any release archive contains those bytes.
+
+### Stable release catalog
+
+The [release catalog](tunnel_client_releases.yaml) records GitHub's designated
+latest stable version and the UTC publication time of every stable version.
+
+1. Run `make release-source-version VERSION=1.2.3` and commit the generated
+   `pending_stable` entry with the source version and matching assertions.
+   `make release-tag VERSION=1.2.3` checks the stamp and prints the tag to
+   use. Tag the reviewed public commit. The workflow rejects moved tags and
+   checks the staged version and published history before building assets.
+2. Once the **Release** job publishes the stable GitHub Release, run
+   `make sync-release-catalog`, then `make verify-release-catalog`. These
+   commands use `gh` to read GitHub's latest release and every page of release
+   history. The generated YAML replaces the pending entry with GitHub's
+   `published_at`. Land it with the stable Formula handoff.
+3. The final **Verify published stable release catalog** job reads public
+   `master` and checks the tag and dates against GitHub. If the catalog
+   handoff is still in review, the job fails. When the change reaches
+   `master`, choose **Re-run failed jobs** on the tag run to finish the check.
+
+Development and RC tags preserve stable history and skip the final job.
+See the [release guide](docs/development.md#releases) for release notes,
+artifacts, and the development-version reset.
 
 ### Validate a downloaded release
 
