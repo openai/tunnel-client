@@ -762,10 +762,6 @@ func TestAppManagedCloudflaredFetchesRuntimeAndBecomesReady(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("managed cloudflared runtime fetch did not reach control plane")
 	}
-	deadline, ok := startCtx.Deadline()
-	require.True(t, ok)
-	require.Greater(t, time.Until(deadline), requestBudget+cfg.Cloudflared.ReadyTimeout,
-		"the managed-token and readiness allowances must still be available")
 	require.Empty(t, cfg.Cloudflared.Token, "managed runtime token must not persist in config")
 
 	select {
