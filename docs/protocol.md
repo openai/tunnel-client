@@ -291,7 +291,9 @@ known. Each release has a `version` string and a `released_at` timestamp in
 RFC 3339 UTC format.
 
 The optional `client_release.upgrade` hint can be `recommended` or `required`.
-The client accepts both values and ignores unfamiliar hints. In this version,
+The service sends `required` for known releases older than its minimum supported
+version, currently `0.0.20`. The client accepts both values and ignores
+unfamiliar hints. In this version,
 startup and polling continue normally for all hints.
 
 ## Managed Cloudflare runtime fetch

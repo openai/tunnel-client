@@ -115,7 +115,7 @@
                       "version": "0.0.10",
                       "released_at": "2026-07-02T18:28:29Z"
                     },
-                    "upgrade": "recommended"
+                    "upgrade": "required"
                   }
                 }
               }

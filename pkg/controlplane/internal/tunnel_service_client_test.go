@@ -2075,7 +2075,7 @@ func TestTunnelServiceClientFetchTunnelMetadata(t *testing.T) {
 			"client_release":{
 				"latest_stable":{"version":"0.0.21","released_at":"2026-11-14T18:25:22Z"},
 				"current":{"version":"0.0.10","released_at":"2026-07-02T18:28:29Z"},
-				"upgrade":"recommended"
+				"upgrade":"required"
 			}
 		}`)
 	}))
@@ -2099,7 +2099,7 @@ func TestTunnelServiceClientFetchTunnelMetadata(t *testing.T) {
 	require.Equal(t, &clientReleaseMetadata{
 		LatestStable: clientRelease{Version: "0.0.21", ReleasedAt: "2026-11-14T18:25:22Z"},
 		Current:      &clientRelease{Version: "0.0.10", ReleasedAt: "2026-07-02T18:28:29Z"},
-		Upgrade:      "recommended",
+		Upgrade:      "required",
 	}, metadata.ClientRelease)
 }
 
@@ -2108,7 +2108,7 @@ func TestTunnelMetadataReleaseCompatibility(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(`{"id":"tunnel_123"}`), &fromLegacyService))
 	require.Nil(t, fromLegacyService.ClientRelease)
 
-	for _, upgrade := range []string{"", "required", "future-policy"} {
+	for _, upgrade := range []string{"", "recommended", "required", "future-policy"} {
 		release := map[string]any{
 			"latest_stable": map[string]string{"version": "0.0.21", "released_at": "2026-11-14T18:25:22Z"},
 		}
