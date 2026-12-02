@@ -1107,6 +1107,7 @@ func runtimeArtifactEnvironment(overrides map[string]string) []string {
 		"CLOUDFLARED_READY_TIMEOUT":              {},
 		"CLOUDFLARED_TUNNEL_TOKEN":               {},
 		"CONTROL_PLANE_API_KEY":                  {},
+		"CONTROL_PLANE_EXIT_ON_REQUIRED_UPGRADE": {},
 		"HARPOON_CAPTURE_PAYLOADS":               {},
 		"LOG_FILE":                               {},
 		"LOG_FORMAT":                             {},

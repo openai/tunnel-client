@@ -248,6 +248,7 @@ type MockTunnelService struct {
 	storage             *sharedStorage
 	autoSessionMutators bool
 	allowPending        bool
+	tunnelMetadata      string
 	pollStatus          int
 	pollFailures        int
 	pollHandler         func(http.ResponseWriter, *http.Request) bool
@@ -534,6 +535,13 @@ func (m *MockTunnelService) SetPollStatus(status int) {
 	defer m.mu.Unlock()
 	m.pollStatus = status
 	m.signalStateChangeLocked()
+}
+
+// SetTunnelMetadata serves the given JSON for the startup tunnel metadata GET.
+func (m *MockTunnelService) SetTunnelMetadata(body string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.tunnelMetadata = body
 }
 
 // PollFailures returns the number of poll requests served with an injected
@@ -858,6 +866,16 @@ func (m *MockTunnelService) handleTunnel(w http.ResponseWriter, r *http.Request)
 		m.handlePoll(w, r)
 	case strings.HasSuffix(r.URL.Path, "/response"):
 		m.handleResponse(w, r)
+	case r.Method == http.MethodGet && r.URL.Path == "/v1/tunnels/"+m.tunnelID:
+		m.mu.Lock()
+		body := m.tunnelMetadata
+		m.mu.Unlock()
+		if body == "" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprint(w, body)
 	default:
 		http.NotFound(w, r)
 	}

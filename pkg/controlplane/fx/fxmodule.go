@@ -1,6 +1,7 @@
 package fx
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -9,6 +10,8 @@ import (
 	"slices"
 	"time"
 
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/metric"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.uber.org/fx"
 
@@ -263,6 +266,8 @@ type metadataParams struct {
 	Logger        *slog.Logger
 	Client        *internal.TunnelServiceClient
 	MetadataState *controlplane.MetadataState
+	Config        *runtimeconfig.ControlPlaneConfig
+	MeterProvider *sdkmetric.MeterProvider
 }
 
 func newMetadataState() *controlplane.MetadataState {
@@ -271,54 +276,40 @@ func newMetadataState() *controlplane.MetadataState {
 
 func runMetadataFetch(p metadataParams) error {
 	logger := p.Logger.With(tclog.FieldComponent, tclog.ComponentControlPlane)
+	counter, err := p.MeterProvider.Meter("controlplane").Int64Counter(
+		"tunnel_client_upgrade_guidance",
+		metric.WithDescription("Startup upgrade recommendations and requirements received from the tunnel service."),
+	)
+	if err != nil {
+		return err
+	}
+
+	if allowance := p.Config.StartupUpgradeCheckTimeout(); allowance > 0 {
+		p.Lifecycle.Append(fx.Hook{OnStart: func(ctx context.Context) error {
+			timeout := allowance
+			if deadline, ok := ctx.Deadline(); ok {
+				// Respect a shorter caller deadline and leave time for later hooks.
+				if remaining := time.Until(deadline); remaining <= allowance {
+					timeout = remaining / 2
+				}
+			}
+			fetchCtx, cancel := context.WithTimeout(ctx, timeout)
+			defer cancel()
+			if err := p.fetchMetadata(fetchCtx, logger, counter); err != nil {
+				return err
+			}
+			return ctx.Err()
+		}})
+		return nil
+	}
+
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
-
 	p.Lifecycle.Append(fx.Hook{
 		OnStart: func(context.Context) error {
 			go func() {
 				defer close(done)
-				metadata, err := p.Client.FetchTunnelMetadata(ctx)
-				if err != nil {
-					if errors.Is(err, context.Canceled) {
-						return
-					}
-					if statusErr, ok := errors.AsType[*internal.MetadataStatusError](err); ok {
-						attrs := []any{
-							slog.Int("status_code", statusErr.StatusCode()),
-							slog.String("status", statusErr.Status()),
-							slog.String("error", statusErr.Error()),
-						}
-						if statusErr.Code() != "" {
-							attrs = append(attrs, slog.String("error_code", statusErr.Code()))
-						}
-						if statusErr.Message() != "" {
-							attrs = append(attrs, slog.String("error_message", statusErr.Message()))
-						}
-						if statusErr.Mitigation() != "" {
-							attrs = append(attrs, slog.String("mitigation", statusErr.Mitigation()))
-						}
-						logger.WarnContext(ctx, "tunnel metadata fetch failed", attrs...)
-						p.MetadataState.Set(nil, err)
-						return
-					}
-					logger.WarnContext(ctx, "tunnel metadata fetch failed", slog.String("error", err.Error()))
-					p.MetadataState.Set(nil, err)
-					return
-				}
-
-				p.MetadataState.Set(&controlplane.TunnelMetadata{
-					ID:          metadata.ID,
-					Name:        metadata.Name,
-					Description: metadata.Description,
-				}, nil)
-				logger.InfoContext(
-					ctx,
-					"tunnel metadata fetched",
-					slog.String("tunnel_id", metadata.ID),
-					slog.String("name", metadata.Name),
-					slog.String("description", metadata.Description),
-				)
+				_ = p.fetchMetadata(ctx, logger, counter)
 			}()
 			return nil
 		},
@@ -332,8 +323,73 @@ func runMetadataFetch(p metadataParams) error {
 			}
 		},
 	})
-
 	return nil
+}
+
+func (p metadataParams) fetchMetadata(ctx context.Context, logger *slog.Logger, counter metric.Int64Counter) error {
+	metadata, err := p.Client.FetchTunnelMetadata(ctx)
+	if err != nil {
+		if errors.Is(err, context.Canceled) {
+			return nil
+		}
+		attrs := []any{slog.String("error", err.Error())}
+		if statusErr, ok := errors.AsType[*internal.MetadataStatusError](err); ok {
+			attrs = append(attrs, slog.Int("status_code", statusErr.StatusCode()), slog.String("status", statusErr.Status()))
+			if statusErr.Code() != "" {
+				attrs = append(attrs, slog.String("error_code", statusErr.Code()))
+			}
+			if statusErr.Message() != "" {
+				attrs = append(attrs, slog.String("error_message", statusErr.Message()))
+			}
+			if statusErr.Mitigation() != "" {
+				attrs = append(attrs, slog.String("mitigation", statusErr.Mitigation()))
+			}
+		}
+		logger.WarnContext(ctx, "tunnel metadata fetch failed", attrs...)
+		p.MetadataState.Set(nil, err)
+		return nil
+	}
+
+	p.MetadataState.Set(&controlplane.TunnelMetadata{
+		ID:          metadata.ID,
+		Name:        metadata.Name,
+		Description: metadata.Description,
+	}, nil)
+	logger.InfoContext(ctx, "tunnel metadata fetched",
+		slog.String("tunnel_id", metadata.ID),
+		slog.String("name", metadata.Name),
+		slog.String("description", metadata.Description),
+	)
+
+	guidance := metadata.ClientRelease
+	if guidance == nil || (guidance.Upgrade != "recommended" && guidance.Upgrade != "required") {
+		return nil
+	}
+	level, action := slog.LevelWarn, "continue"
+	var upgradeErr error
+	if guidance.Upgrade == "required" {
+		level = slog.LevelError
+		if p.Config.ExitOnRequiredUpgrade {
+			action = "exit"
+			upgradeErr = fmt.Errorf("tunnel-client upgrade required: install %s before restarting",
+				cmp.Or(guidance.LatestStable.Version, "the latest stable release"))
+		}
+	}
+	counter.Add(ctx, 1, metric.WithAttributes(
+		attribute.String("upgrade", guidance.Upgrade),
+		attribute.String("action", action),
+	))
+	attrs := []slog.Attr{
+		slog.String("upgrade", guidance.Upgrade),
+		slog.String("action", action),
+		slog.String("latest_stable_version", guidance.LatestStable.Version),
+		slog.String("latest_stable_released_at", guidance.LatestStable.ReleasedAt),
+	}
+	if current := guidance.Current; current != nil {
+		attrs = append(attrs, slog.String("current_version", current.Version), slog.String("current_released_at", current.ReleasedAt))
+	}
+	logger.LogAttrs(ctx, level, "tunnel-client upgrade "+guidance.Upgrade, attrs...)
+	return upgradeErr
 }
 
 func runPoller(p runnerParams) error {

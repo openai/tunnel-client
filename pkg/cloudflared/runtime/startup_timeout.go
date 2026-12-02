@@ -7,20 +7,19 @@ import (
 	"github.com/openai/tunnel-client/pkg/runtimeconfig"
 )
 
-// StartupTimeout returns the Fx startup budget needed by the optional
-// cloudflared companion. Managed mode without a configured token first fetches
-// one from the control plane, so it receives one full poll deadline in addition
-// to the cloudflared readiness budget.
+// StartupTimeout adds separate allowances for the blocking upgrade check,
+// cloudflared readiness, and fetching a managed token when needed.
 func StartupTimeout(
 	base time.Duration,
 	cloudflared runtimeconfig.CloudflaredSettings,
 	controlPlane runtimeconfig.ControlPlaneConfig,
 ) time.Duration {
+	timeout := addStartupTimeout(base, controlPlane.StartupUpgradeCheckTimeout())
 	if !cloudflared.Enabled() || cloudflared.ReadyTimeout <= 0 {
-		return base
+		return timeout
 	}
 
-	timeout := addStartupTimeout(base, cloudflared.ReadyTimeout)
+	timeout = addStartupTimeout(timeout, cloudflared.ReadyTimeout)
 	if cloudflared.Managed && strings.TrimSpace(cloudflared.Token) == "" {
 		timeout = addStartupTimeout(timeout, controlPlane.PollDeadlineTimeoutOrDefault())
 	}

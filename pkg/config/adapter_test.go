@@ -49,6 +49,7 @@ var (
 		"CONTROL_PLANE_BASE_URL",
 		"CONTROL_PLANE_CLIENT_CERT",
 		"CONTROL_PLANE_CLIENT_KEY",
+		"CONTROL_PLANE_EXIT_ON_REQUIRED_UPGRADE",
 		"CONTROL_PLANE_EXTRA_HEADERS",
 		"CONTROL_PLANE_HTTP_PROXY",
 		"CONTROL_PLANE_MAX_INFLIGHT_REQUESTS",
@@ -444,6 +445,56 @@ func assertAdapterFlagSurfaceAddsExactly(t *testing.T, larger map[string]adapter
 	}
 }
 
+func TestExitOnRequiredUpgradePrecedence(t *testing.T) {
+	t.Parallel()
+
+	const option = "--control-plane.exit-on-required-upgrade"
+	const envName = "CONTROL_PLANE_EXIT_ON_REQUIRED_UPGRADE"
+	for _, tc := range []struct {
+		name, yaml, flag string
+		env              *string
+		want             bool
+	}{
+		{name: "default"},
+		{name: "yaml true", yaml: "true", want: true},
+		{name: "yaml false", yaml: "false"},
+		{name: "environment enables", yaml: "false", env: new("true"), want: true},
+		{name: "environment disables", yaml: "true", env: new("false")},
+		{name: "empty environment restores default", yaml: "true", env: new("")},
+		{name: "bare flag enables", yaml: "false", env: new("false"), flag: option, want: true},
+		{name: "explicit false flag disables", yaml: "true", env: new("true"), flag: option + "=false"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var args []string
+			if tc.yaml != "" {
+				profile := writeAdapterConfig(t, "config_version: 1\ncontrol_plane:\n  exit_on_required_upgrade: "+tc.yaml)
+				args = append(args, "--config", profile)
+			}
+			if tc.flag != "" {
+				args = append(args, tc.flag)
+			}
+			env := map[string]string{
+				"CONTROL_PLANE_TUNNEL_ID": adapterTestTunnelID,
+				"CONTROL_PLANE_API_KEY":   adapterTestAPIKey,
+				"MCP_COMMAND":             "echo",
+			}
+			if tc.env != nil {
+				env[envName] = *tc.env
+			}
+			for _, flavor := range adapterRuntimeFlavors() {
+				full, runtime := loadParityPairForFlavor(t, args, lookupEnvMap(env), flavor)
+				if got := full.ControlPlane.ExitOnRequiredUpgrade; got != tc.want {
+					t.Errorf("full ExitOnRequiredUpgrade = %v, want %v", got, tc.want)
+				}
+				if got := runtime.ControlPlane.ExitOnRequiredUpgrade; got != tc.want {
+					t.Errorf("%s ExitOnRequiredUpgrade = %v, want %v", flavor, got, tc.want)
+				}
+			}
+		})
+	}
+}
+
 func TestFullAndRuntimeLoadSharedEffectiveConfigParity(t *testing.T) {
 	t.Parallel()
 
@@ -763,6 +814,7 @@ func TestFullAndRuntimeFlavorsSharedEnvironmentParity(t *testing.T) {
 				"CONTROL_PLANE_TUNNEL_ID":                 adapterTestTunnelID,
 				"CONTROL_PLANE_ORGANIZATION_ID":           "org-test",
 				"CONTROL_PLANE_MAX_INFLIGHT_REQUESTS":     "17",
+				"CONTROL_PLANE_EXIT_ON_REQUIRED_UPGRADE":  "true",
 				"CONTROL_PLANE_POLL_TIMEOUT":              "45s",
 				"CONTROL_PLANE_POLL_DEADLINE_GUARDRAIL":   "500ms",
 				"CONTROL_PLANE_POLL_CHANNELS":             "main,tools,harpoon",

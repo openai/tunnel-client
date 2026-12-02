@@ -805,8 +805,10 @@ plugin installed by `tunnel-client codex plugin install`.
   (or `CONTROL_PLANE_CLIENT_CERT` / `CONTROL_PLANE_CLIENT_KEY`). When those are
   configured with the default `https://api.openai.com` host, the client
   automatically uses `https://mtls.api.openai.com` for control-plane calls.
-- On startup, it fetches tunnel metadata for operator visibility:
-  - `GET /v1/tunnels/{tunnel_id}`
+- On startup, `GET /v1/tunnels/{tunnel_id}` provides release guidance.
+  Recommended upgrades log a warning and required upgrades log an error. To
+  stop before polling on a required upgrade, enable the
+  [startup upgrade policy](docs/configuration.md#startup-upgrade-policy).
 - The `tunnel-client process started` log confirms process startup. Check
   `/readyz` for readiness and `/health/control-plane` for observed polling.
   Optional all-404 OAuth metadata discovery logs at INFO and reports

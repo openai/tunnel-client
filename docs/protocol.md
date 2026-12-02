@@ -292,9 +292,10 @@ RFC 3339 UTC format.
 
 The optional `client_release.upgrade` hint can be `recommended` or `required`.
 The service sends `required` for known releases older than its minimum supported
-version, currently `0.0.20`. The client accepts both values and ignores
-unfamiliar hints. In this version,
-startup and polling continue normally for all hints.
+version, currently `0.0.20`. On each startup, the client logs a warning for
+`recommended` and an error for `required`. Both allow polling by default.
+Operators can [enable exit on a required upgrade](configuration.md#startup-upgrade-policy).
+Missing or unfamiliar hints leave startup behavior unchanged.
 
 ## Managed Cloudflare runtime fetch
 

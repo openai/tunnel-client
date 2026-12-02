@@ -54,6 +54,9 @@ func Options(cfg *runtimeconfig.Config, opts ...fx.Option) []fx.Option {
 		fx.Invoke(tlsconfig.LogTrustReport),
 		fx.Invoke(func(runtimehealth.Service) {}),
 	}
+	if allowance := cfg.ControlPlane.StartupUpgradeCheckTimeout(); allowance > 0 {
+		base = append(base, fx.StartTimeout(fx.DefaultTimeout+allowance))
+	}
 	return append(base, opts...)
 }
 

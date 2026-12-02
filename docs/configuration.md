@@ -584,6 +584,32 @@ endpoints must still match the selected residency.
     and `X-Tunnel-MCP-Server-Info`) are managed by the client and cannot be
     overridden by extra headers.
 
+### Startup upgrade policy
+
+All three tunnel-client binaries continue polling by default when the control
+plane recommends or requires an upgrade. To exit with status 1 before the first
+poll when the service explicitly reports `required`, pass
+`--control-plane.exit-on-required-upgrade` to `run`, set
+`CONTROL_PLANE_EXIT_ON_REQUIRED_UPGRADE=true`, or add this to the YAML profile:
+
+```yaml
+control_plane:
+  exit_on_required_upgrade: true
+```
+
+A recommendation still permits startup. The opt-in check waits up to two
+seconds, or the control-plane HTTP timeout if shorter. If the request times
+out, fails, or returns no recognized hint, the client continues polling.
+Cloudflare readiness and managed-token retrieval keep their own timeouts. An explicit
+`--control-plane.exit-on-required-upgrade=false` overrides the profile and
+environment for that run.
+
+The client logs a warning for `recommended` and an error for `required`.
+Each recognized startup hint increments the Prometheus counter
+`tunnel_client_upgrade_guidance_total`, with `upgrade` set to the hint and
+`action` set to `continue` or `exit`. When a client exits before a Prometheus
+scrape, its error log and process exit status record the decision.
+
 ## Request ID forwarding
 
 `--forward-request-id` selects which outbound HTTP surfaces receive the

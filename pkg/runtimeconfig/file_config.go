@@ -49,6 +49,7 @@ type fileControlPlaneConfig struct {
 	URLPath               *string           `yaml:"url_path"`
 	TunnelBasePath        *string           `yaml:"tunnel_base_path"`
 	TunnelID              *string           `yaml:"tunnel_id"`
+	ExitOnRequiredUpgrade *bool             `yaml:"exit_on_required_upgrade"`
 	OrganizationID        *string           `yaml:"organization_id"`
 	APIKey                *string           `yaml:"api_key"`
 	AWSIdentityProviderID *string           `yaml:"aws_identity_provider_id"`
@@ -373,6 +374,7 @@ func (c fileConfig) toEnv(lookupEnv func(string) (string, bool)) (map[string]str
 		}
 	}
 	setString(env, "CONTROL_PLANE_TUNNEL_ID", c.ControlPlane.TunnelID)
+	setBool(env, "CONTROL_PLANE_EXIT_ON_REQUIRED_UPGRADE", c.ControlPlane.ExitOnRequiredUpgrade)
 	setString(env, "CONTROL_PLANE_AWS_IDENTITY_PROVIDER_ID", c.ControlPlane.AWSIdentityProviderID)
 	setString(env, "CONTROL_PLANE_AWS_SERVICE_ACCOUNT_ID", c.ControlPlane.AWSServiceAccountID)
 	setString(env, "CONTROL_PLANE_ORGANIZATION_ID", c.ControlPlane.OrganizationID)

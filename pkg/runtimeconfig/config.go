@@ -301,6 +301,7 @@ type ControlPlaneConfig struct {
 	URLPath               string
 	TunnelBasePath        string
 	TunnelID              types.TunnelID
+	ExitOnRequiredUpgrade bool
 	OrganizationID        string
 	APIKey                string
 	TokenProvider         func(context.Context) (string, error) `json:"-" yaml:"-"`
@@ -462,6 +463,15 @@ func (c ControlPlaneConfig) PollDeadlineTimeoutOrDefault() time.Duration {
 		return maxControlPlanePollDeadline
 	}
 	return pollTimeout + pollDeadlineGuardrail
+}
+
+// StartupUpgradeCheckTimeout bounds the optional metadata check so a slow
+// control plane cannot hold startup for the duration of a long poll.
+func (c ControlPlaneConfig) StartupUpgradeCheckTimeout() time.Duration {
+	if !c.ExitOnRequiredUpgrade {
+		return 0
+	}
+	return min(2*time.Second, c.PollDeadlineTimeoutOrDefault())
 }
 
 // MCPChannelBinding maps one tunnel-service channel to one MCP transport.
@@ -644,6 +654,7 @@ func WriteUsage(fs *pflag.FlagSet, w io.Writer) {
 	_, _ = fmt.Fprintln(fs.Output(), "  CONTROL_PLANE_AWS_IDENTITY_PROVIDER_ID, CONTROL_PLANE_AWS_SERVICE_ACCOUNT_ID\tOpenAI IDs for AWS workload identity")
 	_, _ = fmt.Fprintln(fs.Output(), "  OPENAI_API_KEY\tAPI key env var used when CONTROL_PLANE_API_KEY unset")
 	_, _ = fmt.Fprintln(fs.Output(), "  CONTROL_PLANE_TUNNEL_ID\tIdentifier for this client/tunnel (required)")
+	_, _ = fmt.Fprintln(fs.Output(), "  CONTROL_PLANE_EXIT_ON_REQUIRED_UPGRADE\tExit with status 1 if the service requires a client upgrade at startup (default: false)")
 	_, _ = fmt.Fprintln(fs.Output(), "  MCP_SERVER_URL or MCP_COMMAND\tMain MCP target (required unless poll channels exclude main)")
 	_, _ = fmt.Fprintln(fs.Output(), "  MCP_OAUTH_DISCOVERY\tOAuth metadata discovery mode: auto (default) or disabled")
 	_, _ = fmt.Fprintln(fs.Output(), "  MCP_STDIO_FAILURE_POLICY\tRecovery after an unexpected stdio child loss: restart or exit (default: restart)")
@@ -668,6 +679,7 @@ func RegisterFlags(fs *pflag.FlagSet, flavor Flavor) {
 	fs.String("control-plane.url-path", "", "Optional URL path appended to the control-plane base URL before tunnel-client adds its /v1/... routes (env.CONTROL_PLANE_URL_PATH)")
 	fs.String("control-plane.tunnel-base-path", defaultTunnelBasePath, "Tunnel runtime path appended after control-plane.url-path (env.CONTROL_PLANE_TUNNEL_BASE_PATH)")
 	fs.String("control-plane.tunnel-id", "", "Identifier for this client/tunnel (env.CONTROL_PLANE_TUNNEL_ID)")
+	fs.Bool("control-plane.exit-on-required-upgrade", false, "Exit with status 1 if the service requires a client upgrade at startup (env.CONTROL_PLANE_EXIT_ON_REQUIRED_UPGRADE)")
 	fs.String("control-plane.organization-id", "", "Organization ID to send as OpenAI-Organization on tunnel control-plane requests (env.CONTROL_PLANE_ORGANIZATION_ID)")
 	fs.String("control-plane.api-key", "", "Reference to environment variable or file containing the control-plane API key (format env:VARNAME or file:/path/to/secret)")
 	fs.String("control-plane.aws-identity-provider-id", "", "OpenAI identity provider ID for AWS workload identity")
@@ -1439,6 +1451,10 @@ func buildControlPlaneConfig(fs *pflag.FlagSet, lookupEnv func(string) (string, 
 	if err != nil {
 		return ControlPlaneConfig{}, err
 	}
+	exitOnRequiredUpgrade, err := getBool(fs, lookupEnv, "control-plane.exit-on-required-upgrade", "CONTROL_PLANE_EXIT_ON_REQUIRED_UPGRADE")
+	if err != nil {
+		return ControlPlaneConfig{}, err
+	}
 
 	return ControlPlaneConfig{
 		Residency:              endpoint.Residency,
@@ -1446,6 +1462,7 @@ func buildControlPlaneConfig(fs *pflag.FlagSet, lookupEnv func(string) (string, 
 		URLPath:                controlPlaneURLPath,
 		TunnelBasePath:         tunnelBasePath,
 		TunnelID:               types.TunnelID(tunnelID),
+		ExitOnRequiredUpgrade:  exitOnRequiredUpgrade,
 		OrganizationID:         organizationID,
 		APIKey:                 apiKey,
 		TokenProvider:          tokenProvider,

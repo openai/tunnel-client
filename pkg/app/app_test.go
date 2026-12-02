@@ -33,6 +33,10 @@ func TestCloudflaredStartTimeoutIncludesManagedRuntimeFetchBudget(t *testing.T) 
 	if got != want {
 		t.Fatalf("expected managed startup timeout %s, got %s", want, got)
 	}
+	cfg.ControlPlane.ExitOnRequiredUpgrade = true
+	if got := cloudflaredStartTimeout(cfg); got != want+2*time.Second {
+		t.Fatalf("expected a capped upgrade check in addition to the full managed-token budget, got %s", got)
+	}
 }
 
 func TestOptionsDeriveTracingWithoutMutatingCallerConfig(t *testing.T) {
@@ -108,5 +112,43 @@ func TestCloudflaredStartTimeoutSkipsFetchBudgetForStaticToken(t *testing.T) {
 	want := fx.DefaultTimeout + 7*time.Second
 	if got != want {
 		t.Fatalf("expected static-token startup timeout %s, got %s", want, got)
+	}
+	cfg.ControlPlane.ExitOnRequiredUpgrade = true
+	if got := cloudflaredStartTimeout(cfg); got != want+2*time.Second {
+		t.Fatalf("expected only the capped upgrade-check allowance for a static token, got %s", got)
+	}
+}
+
+func TestRuntimeUpgradeCheckStartupTimeout(t *testing.T) {
+	cfg, err := runtimeconfig.Load([]string{
+		"--control-plane.tunnel-id=tunnel_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "--mcp.command=echo",
+	}, runtimeconfig.FlavorRuntime, func(key string) (string, bool) {
+		if key == "CONTROL_PLANE_API_KEY" {
+			return "test-key", true
+		}
+		return "", false
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.ControlPlane.PollTimeout = 2 * time.Second
+	cfg.ControlPlane.PollDeadlineGuardrail = time.Second
+	for _, tc := range []struct {
+		enforce bool
+		want    time.Duration
+	}{
+		{false, fx.DefaultTimeout},
+		{true, fx.DefaultTimeout + 2*time.Second},
+	} {
+		cfg.ControlPlane.ExitOnRequiredUpgrade = tc.enforce
+		provider := sdkmetric.NewMeterProvider()
+		t.Cleanup(func() { _ = provider.Shutdown(context.Background()) })
+		app := runtimeapp.New(cfg, fx.NopLogger, fx.Replace(provider))
+		if err := app.Err(); err != nil {
+			t.Fatal(err)
+		}
+		if got := app.StartTimeout(); got != tc.want {
+			t.Errorf("enforce=%t: got startup timeout %s, want %s", tc.enforce, got, tc.want)
+		}
 	}
 }
