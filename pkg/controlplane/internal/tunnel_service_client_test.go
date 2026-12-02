@@ -2096,9 +2096,9 @@ func TestTunnelServiceClientFetchTunnelMetadata(t *testing.T) {
 	assert.Equal(t, "tunnel_123", metadata.ID)
 	assert.Equal(t, "Demo tunnel", metadata.Name)
 	assert.Equal(t, "demo", metadata.Description)
-	require.Equal(t, &clientReleaseMetadata{
-		LatestStable: clientRelease{Version: "0.0.21", ReleasedAt: "2026-11-14T18:25:22Z"},
-		Current:      &clientRelease{Version: "0.0.10", ReleasedAt: "2026-07-02T18:28:29Z"},
+	require.Equal(t, &controlplane.ClientReleaseGuidance{
+		LatestStable: controlplane.ClientRelease{Version: "0.0.21", ReleasedAt: "2026-11-14T18:25:22Z"},
+		Current:      &controlplane.ClientRelease{Version: "0.0.10", ReleasedAt: "2026-07-02T18:28:29Z"},
 		Upgrade:      "required",
 	}, metadata.ClientRelease)
 }
@@ -2122,10 +2122,6 @@ func TestTunnelMetadataReleaseCompatibility(t *testing.T) {
 		require.NotNil(t, metadata.ClientRelease)
 		require.Nil(t, metadata.ClientRelease.Current)
 		require.Equal(t, upgrade, metadata.ClientRelease.Upgrade)
-
-		var previousShape controlplane.TunnelMetadata
-		require.NoError(t, json.Unmarshal(body, &previousShape))
-		require.Equal(t, controlplane.TunnelMetadata{ID: "tunnel_123"}, previousShape)
 	}
 }
 

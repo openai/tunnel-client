@@ -4,6 +4,7 @@
   import { fmtUptime } from "../lib/format";
   import type { BadgeKind, ProxyRouteSummary, StatusResponse } from "../lib/types";
   import ChannelTable from "./ChannelTable.svelte";
+  import ReleaseNotice from "./ReleaseNotice.svelte";
 
   export let active = false;
 
@@ -79,6 +80,9 @@
 </script>
 
 <div class="grid">
+  {#if status?.tunnel_metadata?.client_release}
+    <ReleaseNotice guidance={status.tunnel_metadata.client_release} installedVersion={status.version} />
+  {/if}
   <div class="card span-6">
     <div class="muted small">Client</div>
     <div class="kv" style="margin-top: 8px">

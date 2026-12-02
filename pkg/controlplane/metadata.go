@@ -7,9 +7,23 @@ import (
 
 // TunnelMetadata captures minimal tunnel metadata for operator visibility.
 type TunnelMetadata struct {
-	ID          string
-	Name        string
-	Description string
+	ID            string
+	Name          string
+	Description   string
+	ClientRelease *ClientReleaseGuidance `json:"client_release,omitempty"`
+}
+
+// ClientReleaseGuidance is the release information reported by tunnel-service.
+type ClientReleaseGuidance struct {
+	LatestStable ClientRelease  `json:"latest_stable"`
+	Current      *ClientRelease `json:"current,omitempty"`
+	Upgrade      string         `json:"upgrade,omitempty"`
+}
+
+// ClientRelease identifies a published tunnel-client version and its release time.
+type ClientRelease struct {
+	Version    string `json:"version"`
+	ReleasedAt string `json:"released_at"`
 }
 
 // MetadataState tracks the result of a background metadata fetch.

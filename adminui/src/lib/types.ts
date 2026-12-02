@@ -95,6 +95,18 @@ export interface StatusResponse {
 export interface TunnelMetadata {
   name?: string;
   description?: string;
+  client_release?: ClientReleaseGuidance;
+}
+
+export interface ClientRelease {
+  version: string;
+  released_at: string;
+}
+
+export interface ClientReleaseGuidance {
+  latest_stable: ClientRelease;
+  current?: ClientRelease;
+  upgrade?: string;
 }
 
 export interface ChannelStatus {

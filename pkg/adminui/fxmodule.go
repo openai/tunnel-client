@@ -273,10 +273,8 @@ func buildStatus(p routeParams) statusResponse {
 	}
 
 	if p.MetadataState != nil {
-		// Use a tiny timeout to avoid racing the 0-timeout timer path when the
-		// metadata is already available (a 0-duration timer fires immediately and can
-		// win the select, even if m.done is closed).
-		if meta, err, ok := p.MetadataState.Wait(10 * time.Millisecond); ok {
+		// A later status refresh picks up metadata if the startup request is still in flight.
+		if meta, err, ok := p.MetadataState.Wait(0); ok {
 			if err != nil {
 				out.MetadataError = err.Error()
 			} else {

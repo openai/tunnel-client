@@ -610,6 +610,13 @@ Each recognized startup hint increments the Prometheus counter
 `action` set to `continue` or `exit`. When a client exits before a Prometheus
 scrape, its error log and process exit status record the decision.
 
+The full client's local admin UI shows an **Upgrade recommended** or
+**Upgrade required** banner on Overview when the service supplies that hint.
+It shows the installed and latest stable versions, their release dates when
+available, and a link to the public release. Overview hides the banner when
+there is no recognized hint. The health and readiness indicators continue to
+report the running client's status independently.
+
 ## Request ID forwarding
 
 `--forward-request-id` selects which outbound HTTP surfaces receive the

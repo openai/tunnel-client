@@ -351,9 +351,10 @@ func (p metadataParams) fetchMetadata(ctx context.Context, logger *slog.Logger, 
 	}
 
 	p.MetadataState.Set(&controlplane.TunnelMetadata{
-		ID:          metadata.ID,
-		Name:        metadata.Name,
-		Description: metadata.Description,
+		ID:            metadata.ID,
+		Name:          metadata.Name,
+		Description:   metadata.Description,
+		ClientRelease: metadata.ClientRelease,
 	}, nil)
 	logger.InfoContext(ctx, "tunnel metadata fetched",
 		slog.String("tunnel_id", metadata.ID),

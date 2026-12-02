@@ -312,21 +312,10 @@ func isProxyIdleDisconnectError(err error) bool {
 
 // TunnelMetadata is the tunnel-service response to the startup metadata request.
 type TunnelMetadata struct {
-	ID            string                 `json:"id"`
-	Name          string                 `json:"name"`
-	Description   string                 `json:"description"`
-	ClientRelease *clientReleaseMetadata `json:"client_release,omitempty"`
-}
-
-type clientReleaseMetadata struct {
-	LatestStable clientRelease  `json:"latest_stable"`
-	Current      *clientRelease `json:"current,omitempty"`
-	Upgrade      string         `json:"upgrade,omitempty"`
-}
-
-type clientRelease struct {
-	Version    string `json:"version"`
-	ReleasedAt string `json:"released_at"`
+	ID            string                              `json:"id"`
+	Name          string                              `json:"name"`
+	Description   string                              `json:"description"`
+	ClientRelease *controlplane.ClientReleaseGuidance `json:"client_release,omitempty"`
 }
 
 type APIStatusError struct {

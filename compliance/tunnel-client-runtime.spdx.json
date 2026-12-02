@@ -35,18 +35,18 @@
     "SPDXRef-File-staged-f3f34f07fa1db2aa",
     "SPDXRef-File-staged-f4a38024c5849e81"
   ],
-  "documentNamespace": "https://github.com/openai/tunnel-client/sbom/baseline/4041575a4389dc48e263058c55654b170b618da9121d98cd57b9e3c09082550a",
+  "documentNamespace": "https://github.com/openai/tunnel-client/sbom/baseline/0c46cac6e29acc1d912a4a4364925cc4dbf9ab224e69c67ba1dea63e846b11fd",
   "files": [
     {
       "SPDXID": "SPDXRef-File-...darwin-amd64-tunnel-client-runtime-4213e131154ced46",
       "checksums": [
         {
           "algorithm": "SHA1",
-          "checksumValue": "81c764b92a5b29be7fbbfcbcbbe33cee095f0765"
+          "checksumValue": "452b7160f33b4d3f0532011596f572d3a5dc35dc"
         },
         {
           "algorithm": "SHA256",
-          "checksumValue": "bdbb76f784de9fb6def1986796800e41edb34c524197955a24711985865eecde"
+          "checksumValue": "1d5362a9a2c2ecc0c9c9b56f5b096f124998f4b0f813ba7992ad1d3d972f9d84"
         }
       ],
       "copyrightText": "NOASSERTION",
@@ -65,11 +65,11 @@
       "checksums": [
         {
           "algorithm": "SHA1",
-          "checksumValue": "ec464cdad2f184c1b74eb5cf5dd257df49115cdc"
+          "checksumValue": "f27b8e69f875bc886d2cd4fb1be4e465612ea178"
         },
         {
           "algorithm": "SHA256",
-          "checksumValue": "8e58566c9adea955243a690e9f02f88ee0d1420d30a9613191053aa06440e1b3"
+          "checksumValue": "9584373218b24a2ad41d79a4eb99baf654f2e4740ecea8407ac7e0413bfc7321"
         }
       ],
       "copyrightText": "NOASSERTION",
@@ -88,11 +88,11 @@
       "checksums": [
         {
           "algorithm": "SHA1",
-          "checksumValue": "cdbf89e05b3019e3f0c6dc165a53bf2b5197003c"
+          "checksumValue": "5a4696f19d9fff08d7e004f928ff6a30f288bacb"
         },
         {
           "algorithm": "SHA256",
-          "checksumValue": "2bfa58db7d3d12bbfb864fc631b27a264b255ef3b2df7c326850ddc85c2f3cf5"
+          "checksumValue": "8f5fb30b2005af6387d4f2f0184f43b782d89d460f64af3bfa77bc6302f0f568"
         }
       ],
       "copyrightText": "NOASSERTION",
@@ -111,11 +111,11 @@
       "checksums": [
         {
           "algorithm": "SHA1",
-          "checksumValue": "e4c76d1986d93bbd0823e59096937017226c49e5"
+          "checksumValue": "4511251736e5b40df521f3880542f99548f2663e"
         },
         {
           "algorithm": "SHA256",
-          "checksumValue": "0ecd8f44585e13cdc4a61155aeec5ec3a33ff4c6b9e44aa8f0ad29e00ff8cb6a"
+          "checksumValue": "d021fc7ac4ea02177daa3da4704108ad62b755b62815849d443e92156b00a724"
         }
       ],
       "copyrightText": "NOASSERTION",
@@ -134,11 +134,11 @@
       "checksums": [
         {
           "algorithm": "SHA1",
-          "checksumValue": "8f907009b3fcc8d127a4af48485b433fed5d1f18"
+          "checksumValue": "f9ff667b6cf2fdcd488fa5423f83a59bcaa7ccb6"
         },
         {
           "algorithm": "SHA256",
-          "checksumValue": "e4f877215fadc9bd510234de708e06c2e29e2c3c412b261c8019afe6b2c427d0"
+          "checksumValue": "047b5236aa459203b7676865979820161be5b70964f0905086eb4e01947b9890"
         }
       ],
       "copyrightText": "NOASSERTION",
@@ -157,11 +157,11 @@
       "checksums": [
         {
           "algorithm": "SHA1",
-          "checksumValue": "5a623b2b71bcdf496102c143eec00e59626504cf"
+          "checksumValue": "5fc385c20a197c003316fa86eba75ddfc724f9d8"
         },
         {
           "algorithm": "SHA256",
-          "checksumValue": "0e39d4efd22fe2cdbd0de0fb9aed13bdcf72d4c1ecbff2ba0cd3a5afbfe9fa48"
+          "checksumValue": "eec7ad00c94775da85f5979bf5d914b5ff730510ef5d28e7b86dbc6becf7e5a7"
         }
       ],
       "copyrightText": "NOASSERTION",

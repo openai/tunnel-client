@@ -1,6 +1,7 @@
 package e2e_test
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 	"os"
@@ -40,7 +41,8 @@ func TestRuntimeClientReleaseGuidance(t *testing.T) {
 				// Deliver the scripted MCP work only after observing the guidance log.
 				control.SetPollStatus(http.StatusServiceUnavailable)
 			}
-			control.SetTunnelMetadata(`{"id":"` + runtimeArtifactTunnelID + `","client_release":{"latest_stable":{"version":"1.0.0","released_at":"2026-10-10T00:00:00Z"},"upgrade":"` + tc.upgrade + `"}}`)
+			release := `{"latest_stable":{"version":"1.0.0","released_at":"2026-10-10T00:00:00Z"},"current":{"version":"0.9.0","released_at":"2026-07-01T00:00:00Z"},"upgrade":"` + tc.upgrade + `"}`
+			control.SetTunnelMetadata(`{"id":"` + runtimeArtifactTunnelID + `","client_release":` + release + `}`)
 			profile, healthFile, _ := writeRuntimeCompatibilityProfileWithValues(t, control.BaseURL().String(), mcp.BaseURL().String(), runtimeArtifactTunnelID)
 			args := []string{"run", "--config", profile, "--log.format", "json"}
 			switch tc.optIn {
@@ -71,9 +73,20 @@ func TestRuntimeClientReleaseGuidance(t *testing.T) {
 				waitForRuntimeArtifactIdle(t, proc, control)
 				assertRuntimeArtifactToolCall(t, control, mcp)
 				url := waitForRuntimeArtifactHealthURL(t, proc, healthFile)
-				status, body := runtimeArtifactResponse(t, &http.Client{Timeout: 2 * time.Second}, url+"/metrics")
+				client := &http.Client{Timeout: 2 * time.Second}
+				status, body := runtimeArtifactResponse(t, client, url+"/metrics")
 				require.Equal(t, http.StatusOK, status)
 				require.Regexp(t, `(?m)^tunnel_client_upgrade_guidance_total\{[^}\n]*action="continue"[^}\n]*upgrade="`+tc.upgrade+`"[^}\n]*\} 1$`, body)
+				if tc.subject.name == "full" {
+					status, body := runtimeArtifactResponse(t, client, url+"/api/status")
+					require.Equal(t, http.StatusOK, status, body)
+					var snapshot struct {
+						TunnelMetadata map[string]json.RawMessage `json:"tunnel_metadata"`
+					}
+					require.NoError(t, json.Unmarshal([]byte(body), &snapshot))
+					require.JSONEq(t, release, string(snapshot.TunnelMetadata["client_release"]))
+				}
+
 			}
 			for line := range strings.SplitSeq(proc.output.String(), "\n") {
 				if strings.Contains(line, `"msg":"`+message+`"`) {
