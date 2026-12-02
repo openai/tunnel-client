@@ -2069,7 +2069,15 @@ func TestTunnelServiceClientFetchTunnelMetadata(t *testing.T) {
 			t.Fatalf("unexpected auth header: %q", got)
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"id":"tunnel_123","name":"Demo tunnel","description":"demo","residency":"eu","control_plane_url":"https://eu.api.openai.com"}`))
+		_, _ = io.WriteString(w, `{
+			"id":"tunnel_123", "name":"Demo tunnel", "description":"demo",
+			"residency":"eu", "control_plane_url":"https://eu.api.openai.com",
+			"client_release":{
+				"latest_stable":{"version":"0.0.21","released_at":"2026-11-14T18:25:22Z"},
+				"current":{"version":"0.0.10","released_at":"2026-07-02T18:28:29Z"},
+				"upgrade":"recommended"
+			}
+		}`)
 	}))
 
 	client, err := NewTunnelServiceClient(context.Background(), &config.ControlPlaneConfig{
@@ -2088,6 +2096,37 @@ func TestTunnelServiceClientFetchTunnelMetadata(t *testing.T) {
 	assert.Equal(t, "tunnel_123", metadata.ID)
 	assert.Equal(t, "Demo tunnel", metadata.Name)
 	assert.Equal(t, "demo", metadata.Description)
+	require.Equal(t, &clientReleaseMetadata{
+		LatestStable: clientRelease{Version: "0.0.21", ReleasedAt: "2026-11-14T18:25:22Z"},
+		Current:      &clientRelease{Version: "0.0.10", ReleasedAt: "2026-07-02T18:28:29Z"},
+		Upgrade:      "recommended",
+	}, metadata.ClientRelease)
+}
+
+func TestTunnelMetadataReleaseCompatibility(t *testing.T) {
+	var fromLegacyService TunnelMetadata
+	require.NoError(t, json.Unmarshal([]byte(`{"id":"tunnel_123"}`), &fromLegacyService))
+	require.Nil(t, fromLegacyService.ClientRelease)
+
+	for _, upgrade := range []string{"", "required", "future-policy"} {
+		release := map[string]any{
+			"latest_stable": map[string]string{"version": "0.0.21", "released_at": "2026-11-14T18:25:22Z"},
+		}
+		if upgrade != "" {
+			release["upgrade"] = upgrade
+		}
+		body, err := json.Marshal(map[string]any{"id": "tunnel_123", "client_release": release})
+		require.NoError(t, err)
+		var metadata TunnelMetadata
+		require.NoError(t, json.Unmarshal(body, &metadata))
+		require.NotNil(t, metadata.ClientRelease)
+		require.Nil(t, metadata.ClientRelease.Current)
+		require.Equal(t, upgrade, metadata.ClientRelease.Upgrade)
+
+		var previousShape controlplane.TunnelMetadata
+		require.NoError(t, json.Unmarshal(body, &previousShape))
+		require.Equal(t, controlplane.TunnelMetadata{ID: "tunnel_123"}, previousShape)
+	}
 }
 
 func TestTunnelServiceClientFetchTunnelMetadataStatusError(t *testing.T) {

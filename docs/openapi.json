@@ -19,7 +19,7 @@
     "/v1/tunnels/{tunnel_id}": {
       "get": {
         "summary": "Fetch a tunnel metadata record by id",
-        "description": "Fetch the minimal tunnel metadata used for startup diagnostics. Clients only depend on id, name, and description and must ignore additional fields.",
+        "description": "Fetch the minimal tunnel metadata used for startup diagnostics. Optional client_release guidance includes the latest stable release and can identify the release reported in X-Tunnel-Client-Version. Clients must ignore fields they do not recognize.",
         "operationId": "getTunnelMetadata",
         "parameters": [
           {
@@ -105,7 +105,18 @@
                 "example": {
                   "id": "tunnel_123",
                   "name": "Production MCP",
-                  "description": "Tunnel for the production MCP server"
+                  "description": "Tunnel for the production MCP server",
+                  "client_release": {
+                    "latest_stable": {
+                      "version": "0.0.21",
+                      "released_at": "2026-11-14T18:25:22Z"
+                    },
+                    "current": {
+                      "version": "0.0.10",
+                      "released_at": "2026-07-02T18:28:29Z"
+                    },
+                    "upgrade": "recommended"
+                  }
                 }
               }
             }
@@ -1838,6 +1849,9 @@
           "description": {
             "type": "string",
             "description": "Human-readable tunnel description."
+          },
+          "client_release": {
+            "$ref": "#/components/schemas/TunnelClientReleaseGuidance"
           }
         },
         "required": [
@@ -2439,6 +2453,32 @@
         ],
         "title": "ProtocolVersionInfo"
       },
+      "TunnelClientReleaseGuidance": {
+        "properties": {
+          "latest_stable": {
+            "$ref": "#/components/schemas/TunnelClientRelease"
+          },
+          "current": {
+            "$ref": "#/components/schemas/TunnelClientRelease",
+            "title": "Current",
+            "description": "Published release matching the requesting client, when known."
+          },
+          "upgrade": {
+            "type": "string",
+            "enum": [
+              "recommended",
+              "required"
+            ],
+            "title": "Upgrade",
+            "description": "Upgrade guidance for the requesting client, when available."
+          }
+        },
+        "type": "object",
+        "required": [
+          "latest_stable"
+        ],
+        "title": "TunnelClientReleaseGuidance"
+      },
       "ResponsePayloadType": {
         "type": "string",
         "enum": [
@@ -2531,6 +2571,27 @@
           "traceparent"
         ],
         "title": "TraceContext"
+      },
+      "TunnelClientRelease": {
+        "properties": {
+          "version": {
+            "type": "string",
+            "title": "Version",
+            "description": "Stable semantic version without the tag's leading v."
+          },
+          "released_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Released At",
+            "description": "Publication time in UTC."
+          }
+        },
+        "type": "object",
+        "required": [
+          "version",
+          "released_at"
+        ],
+        "title": "TunnelClientRelease"
       }
     }
   }
