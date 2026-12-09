@@ -28,6 +28,15 @@ import (
 	"github.com/openai/tunnel-client/pkg/version"
 )
 
+// Options retains the daemon startup summary without constructing the UI log
+// sink, Codex bridge, or HTTP handlers unless the operator opts in.
+func Options(enabled bool) fx.Option {
+	if !enabled {
+		return fx.Invoke(registerStartup)
+	}
+	return Module
+}
+
 // Module hosts a minimal embedded UI on the existing admin/health server.
 var Module = fx.Module(
 	"adminui",

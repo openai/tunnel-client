@@ -260,7 +260,8 @@ prefers a Unix-domain socket for tunnel-client control-plane traffic when the OS
 supports it and falls back to TCP otherwise. It starts no health/admin listener
 by default; pass `--health-listen-addr 127.0.0.1:0` or
 `--health-url-file <path>` only when a test needs `/healthz`, `/readyz`,
-`/metrics`, or `/ui`. The `--backend auto|go|rust` flag defaults to `auto`, and
+or `/metrics`. Enabling this listener leaves the admin UI off by default.
+The `--backend auto|go|rust` flag defaults to `auto`, and
 `--engine-queue-backend inmem` is the supported queue setting. Public builds use
 the Go backend unless an optional Rust backend adapter is linked into the binary;
 explicit `--backend rust` fails clearly when unavailable. The Rust adapter now

@@ -129,8 +129,8 @@ func inspectHealth(
 	if report.Locator.ResolvedBaseURL != "" {
 		probe := session.ProbeHealthEndpoints(report.Locator.ResolvedBaseURL)
 		report.BaseURL = probe.BaseURL
-		if probe.BaseURL != "" {
-			report.UIURL = strings.TrimRight(probe.BaseURL, "/") + "/ui"
+		if probe.Healthz.OK {
+			report.UIURL = session.DiscoverAdminUI(probe.BaseURL)
 		}
 		report.Healthz = probe.Healthz
 		report.Readyz = probe.Readyz

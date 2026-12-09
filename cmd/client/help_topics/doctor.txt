@@ -21,7 +21,7 @@ Which value comes from where:
   - `OPENAI_ADMIN_KEY`: only for tunnel CRUD. Do not swap it in for the runtime key.
 
 Use doctor to confirm:
-  - what product surface you are about to start: the tunnel daemon plus /healthz, /readyz, and /ui
+  - whether the daemon can bind its health listener for /healthz and /readyz
   - which config source was selected
   - whether the profile/config file loads
   - whether the tunnel id is valid
@@ -30,7 +30,7 @@ Use doctor to confirm:
   - whether the exact MCP + OAuth/PRMD contract needed for ready is present:
     - GET /.well-known/oauth-protected-resource/mcp
     - GET /.well-known/oauth-authorization-server (from authorization_servers[0])
-  - where the health endpoint and UI will be exposed
+  - whether the optional admin UI is enabled and where to find it
 
 ChatGPT connector note:
   Create or verify the connector in ChatGPT settings only while tunnel-client is running.

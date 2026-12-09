@@ -257,6 +257,7 @@ func TestAppBoots(t *testing.T) {
 	t.Cleanup(controlPlane.Close)
 
 	cfg := &config.Config{
+		AdminUI: config.AdminUIConfig{Enabled: true},
 		ControlPlane: config.ControlPlaneConfig{
 			BaseURL:             mustParseURL(t, controlPlane.URL),
 			TunnelID:            tunnelID,
@@ -358,6 +359,10 @@ func TestAppBoots(t *testing.T) {
 	require.NoError(t, uiCloseErr)
 	require.Equal(t, http.StatusOK, resp.StatusCode, "ui response status")
 	require.Contains(t, string(uiBody), "tunnel-client", "ui should include tunnel-client title")
+
+	report, err := inspectHealth(baseURL, "", 0, 0, "", false)
+	require.NoError(t, err)
+	require.Equal(t, baseURL+"/ui", report.UIURL)
 
 	healthURLContents, err := os.ReadFile(healthURLPath)
 	require.NoError(t, err)
@@ -930,6 +935,7 @@ func TestAppServesHealthAndAdminOverUnixSocket(t *testing.T) {
 	t.Cleanup(controlPlane.Close)
 
 	cfg := &config.Config{
+		AdminUI: config.AdminUIConfig{Enabled: true},
 		ControlPlane: config.ControlPlaneConfig{
 			BaseURL:             mustParseURL(t, controlPlane.URL),
 			TunnelID:            tunnelID,

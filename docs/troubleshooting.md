@@ -100,7 +100,7 @@ query the Platform UI or prove that a key can poll the target tunnel.
   - If that same runtime key gets `401`/`403`, confirm the tunnel ID and
     organization/workspace association.
 - **The same runtime key can read tunnel metadata, but `tunnel-client run` or
-  `/ui#logs` shows a polling `401`/`403`**
+  the optional `/ui#logs` panel shows a polling `401`/`403`**
   - Metadata read works, but the runtime path likely lacks Tunnels **Use**.
     Grant the runtime-key principal Tunnels **Read** + **Use**, then restart.
 - **Platform lists the tunnel, but ChatGPT cannot select it**
@@ -213,6 +213,13 @@ Correlate live requests with client and server logs before attributing a 415 or
 405 to tunnel-client startup discovery.
 
 ## Export recent logs
+
+The full client leaves the [admin UI](configuration.md#embedded-web-ui) and
+log export off by default. If `/readyz` works but `/ui` and `/api/logs/export`
+return 404, check whether you enabled the UI and configured a path prefix.
+For a troubleshooting session, add `--admin-ui.enabled` to your usual
+`tunnel-client run` command. The in-memory log buffer starts with that process.
+Use the previous process's own logs for earlier events.
 
 - The admin UI logs panel can download a redacted support archive from
   `/api/logs/export?minutes=30`.

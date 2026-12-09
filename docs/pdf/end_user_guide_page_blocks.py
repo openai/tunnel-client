@@ -46,7 +46,7 @@ PAGE_BLOCKS = [
         "title": "What tunnel-client does",
         "paragraphs": [
             "tunnel-client is the customer-run process that keeps an outbound-only HTTPS connection open to the OpenAI tunnel control plane.",
-            "It receives work for one tunnel, forwards that work to your MCP server, and exposes local operator surfaces at /healthz, /readyz, /metrics, and /ui.",
+            "It receives work for one tunnel, forwards that work to your MCP server, and exposes local operator surfaces at /healthz, /readyz, and /metrics.",
             "If you want the shortest local discovery path first, run:",
         ],
         "code_blocks": [
@@ -55,7 +55,7 @@ PAGE_BLOCKS = [
         "bullets": [
             "/healthz tells you the process is alive.",
             "/readyz tells you startup checks and downstream MCP checks have passed.",
-            "/ui gives you the operator dashboard for the active runtime.",
+            "The optional /ui dashboard requires --admin-ui.enabled.",
         ],
     },
     {
@@ -180,7 +180,7 @@ PAGE_BLOCKS = [
         ],
         "code_blocks": [
             "tunnel-client help quickstart\ntunnel-client help doctor\ntunnel-client help plugin",
-            'export CONTROL_PLANE_API_KEY="sk-..."\nhealth_url_file="$(mktemp "${TMPDIR:-/tmp}/tunnel-client-health.XXXXXX.url")"\ntunnel-client run \\\n  --embedded-mcp-stub \\\n  --control-plane.tunnel-id tunnel_0123456789abcdef0123456789abcdef \\\n  --health.listen-addr 127.0.0.1:0 \\\n  --health.url-file "$health_url_file"\ncurl -fsS "$(cat "$health_url_file")/readyz"\nopen "$(cat "$health_url_file")/ui"',
+            'export CONTROL_PLANE_API_KEY="sk-..."\nhealth_url_file="$(mktemp "${TMPDIR:-/tmp}/tunnel-client-health.XXXXXX.url")"\ntunnel-client run \\\n  --admin-ui.enabled \\\n  --embedded-mcp-stub \\\n  --control-plane.tunnel-id tunnel_0123456789abcdef0123456789abcdef \\\n  --health.listen-addr 127.0.0.1:0 \\\n  --health.url-file "$health_url_file"\ncurl -fsS "$(cat "$health_url_file")/readyz"\nopen "$(cat "$health_url_file")/ui"',
         ],
     },
     {
@@ -191,12 +191,12 @@ PAGE_BLOCKS = [
             "If you want a named profile instead of the one-command demo path:",
         ],
         "code_blocks": [
-            'tunnel-client init \\\n  --sample sample_mcp_stdio_local \\\n  --profile local-stdio \\\n  --tunnel-id tunnel_0123456789abcdef0123456789abcdef \\\n  --mcp-command "python /path/to/server.py"\ntunnel-client doctor --profile local-stdio --explain\ntunnel-client run --profile local-stdio',
+            'tunnel-client init \\\n  --sample sample_mcp_stdio_local \\\n  --profile local-stdio \\\n  --tunnel-id tunnel_0123456789abcdef0123456789abcdef \\\n  --mcp-command "python /path/to/server.py"\ntunnel-client doctor --profile local-stdio --explain\ntunnel-client run --profile local-stdio --admin-ui.enabled',
         ],
         "bullets": [
             "/healthz returns HTTP 200 when the process is alive.",
             "/readyz returns HTTP 200 when the startup checks and downstream MCP readiness checks have passed.",
-            "/ui gives you the local operator dashboard.",
+            "Use tunnel-client run --admin-ui.enabled to serve the dashboard at /ui.",
             "If doctor --explain says the runtime key is missing, fix CONTROL_PLANE_API_KEY.",
             "If Platform knows the tunnel but ChatGPT does not, fix the workspace or connector permissions before you assume the daemon is wrong.",
         ],
@@ -304,7 +304,7 @@ PAGE_BLOCKS = [
             "Use tunnel-client to create or reuse a profile, run doctor --explain, and then start the daemon.",
             "Run tunnel-client codex assistant and summarize what this checkout is for in one sentence.",
             "Install the Codex plugin from the tunnel-client binary, connect the provided tunnel id, and tell me whether the runtime is launched, healthy, or ready.",
-            "Use tunnel-client runtimes to attach a local MCP server to an existing tunnel id and report the ui_url.",
+            "Use tunnel-client runtimes to attach a local MCP server to an existing tunnel id and report the health URL.",
         ],
     },
     {
@@ -330,7 +330,7 @@ PAGE_BLOCKS = [
             },
             {
                 "q": "How do I tell whether the local runtime is healthy enough for ChatGPT or Codex?",
-                "a": "Check /readyz first. Then open /ui#overview and /ui#logs. A launched process is not enough; the runtime needs to be ready.",
+                "a": "Check /readyz first. If the UI is enabled, open /ui#overview and /ui#logs. A launched process is not enough; the runtime needs to be ready.",
             },
             {
                 "q": "Should I use Platform or the admin CLI to create the tunnel?",

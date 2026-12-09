@@ -910,6 +910,7 @@ func loadRuntimeFromFlagSet(fs *pflag.FlagSet, lookupEnv func(string) (string, b
 var fullOnlyFlags = []string{
 	"allow-remote-ui",
 	"open-web-ui",
+	"admin-ui.enabled",
 	"admin-ui.log-buffer-events",
 	"admin-ui.base-path",
 	"admin-ui.public-origin",
@@ -923,6 +924,7 @@ type fullOnlyEnvSetting struct {
 }
 
 var fullOnlyEnv = []fullOnlyEnvSetting{
+	{name: "ADMIN_UI_ENABLED", isDefault: isDisabledBoolValue},
 	{name: "ALLOW_REMOTE_UI", isDefault: isDisabledBoolValue},
 	{name: "OPEN_WEB_UI", isDefault: isDisabledBoolValue},
 	{name: "ADMIN_UI_LOG_BUFFER_EVENTS", isDefault: isDefaultAdminUILogBufferEvents},

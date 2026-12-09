@@ -234,7 +234,7 @@ func configureRunEmbeddedMCPStub(cmd *cobra.Command, opts runEmbeddedMCPStubOpti
 	}
 	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Protected resource metadata: %s\n", stub.ProtectedResourceMetadataURL())
 	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Authorization server metadata: %s\n", stub.AuthorizationServerMetadataURL())
-	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  These are the embedded demo MCP/OAuth endpoints. tunnel-client health/ui URLs are separate and will be logged after startup.\n")
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  These are the embedded demo MCP/OAuth endpoints. The daemon logs its separate health URL and, if enabled, the UI URL after startup.\n")
 	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Try in ChatGPT after the tunnel connects: server_info, echo(\"hello from tunnel-client\"), uppercase(\"openai tunnel\")\n")
 	return stub, nil
 }

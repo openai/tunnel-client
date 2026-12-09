@@ -45,6 +45,10 @@ func TestRuntimeClientReleaseGuidance(t *testing.T) {
 			control.SetTunnelMetadata(`{"id":"` + runtimeArtifactTunnelID + `","client_release":` + release + `}`)
 			profile, healthFile, _ := writeRuntimeCompatibilityProfileWithValues(t, control.BaseURL().String(), mcp.BaseURL().String(), runtimeArtifactTunnelID)
 			args := []string{"run", "--config", profile, "--log.format", "json"}
+			if tc.subject.name == "full" && tc.action == "continue" {
+				// This case also checks release metadata on the admin status route.
+				args = append(args, "--admin-ui.enabled")
+			}
 			switch tc.optIn {
 			case "flag":
 				args = append(args, "--control-plane.exit-on-required-upgrade")

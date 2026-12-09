@@ -182,7 +182,7 @@ during doctor/run validation.`,
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "MCP URL: %s\n", stub.MCPURL())
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Protected resource metadata: %s\n", stub.ProtectedResourceMetadataURL())
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Authorization server metadata: %s\n", stub.AuthorizationServerMetadataURL())
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "These are the demo MCP/OAuth endpoints only. tunnel-client health/ui URLs come from the daemon health listener after `run` starts.\n")
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "These are the demo MCP/OAuth endpoints only. The daemon logs its health URL when `run` starts. Add --admin-ui.enabled to `run` to serve the UI.\n")
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Next:\n")
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  tunnel-client init --sample sample_mcp_with_dcr --profile sample_mcp_with_dcr --tunnel-id tunnel_... --mcp-server-url %s\n", stub.MCPURL())
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  tunnel-client doctor --profile sample_mcp_with_dcr --explain\n")

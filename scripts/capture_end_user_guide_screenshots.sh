@@ -91,6 +91,7 @@ go build -o bin/tunnel-client ./cmd/client
 
 CONTROL_PLANE_API_KEY=dummy-local-demo-key \
 ./bin/tunnel-client run \
+  --admin-ui.enabled \
   --embedded-mcp-stub \
   --control-plane.tunnel-id tunnel_0123456789abcdef0123456789abcdef \
   --health.listen-addr "127.0.0.1:${PORT}" \

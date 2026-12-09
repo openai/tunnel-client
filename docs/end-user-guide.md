@@ -41,7 +41,7 @@ different docs or a Slack thread first.
 
 `tunnel-client` is the customer-run process that keeps an outbound-only HTTPS connection open to
 the OpenAI tunnel control plane. It receives work for one tunnel, forwards that work to your MCP
-server, and exposes local operator surfaces at `/healthz`, `/readyz`, `/metrics`, and `/ui`.
+server, and serves `/healthz`, `/readyz`, and `/metrics`. The local dashboard at `/ui` is optional.
 
 If you want the shortest local discovery path first, run:
 
@@ -160,19 +160,23 @@ tunnel-client help doctor
 tunnel-client help plugin
 ```
 
-If you already have a tunnel ID and want the smallest end-to-end demo:
+If you already have a tunnel ID, this demo enables the local dashboard.
+Omit `--admin-ui.enabled` to run with health checks and metrics alone.
 
 ```bash
 export CONTROL_PLANE_API_KEY="sk-..."
 health_url_file="$(mktemp "${TMPDIR:-/tmp}/tunnel-client-health.XXXXXX.url")"
 tunnel-client run \
+  --admin-ui.enabled \
   --embedded-mcp-stub \
   --control-plane.tunnel-id tunnel_0123456789abcdef0123456789abcdef \
   --health.listen-addr 127.0.0.1:0 \
   --health.url-file "$health_url_file"
-curl -fsS "$(cat "$health_url_file")/readyz"
-open "$(cat "$health_url_file")/ui"
 ```
+
+Leave the process running. In another terminal, append `/readyz` to the
+`health_url` from the startup summary to check readiness. If you enabled the
+dashboard, open the printed `ui_url` in your browser.
 
 To run these same demo tools without MCP session affinity, select the stateless
 mode instead:
@@ -201,7 +205,7 @@ tunnel-client init \
   --tunnel-id tunnel_0123456789abcdef0123456789abcdef \
   --mcp-command "python /path/to/server.py"
 tunnel-client doctor --profile local-stdio --explain
-tunnel-client run --profile local-stdio
+tunnel-client run --profile local-stdio --admin-ui.enabled
 ```
 
 What to look for:
@@ -213,7 +217,7 @@ What to look for:
 - `/health/mcp` reports discovery actually observed from the main stdio child;
   `/health?details=true` also explains polling, uploads, queues, and active
   work. Reads never initiate discovery. See [component health](health.md).
-- `/ui` gives you the local operator dashboard.
+- `/ui` serves the dashboard when you enable the admin UI.
 
 If `doctor --explain` says the runtime key is missing, fix `CONTROL_PLANE_API_KEY`.
 If Platform knows the tunnel but ChatGPT does not, fix the workspace or connector permissions before
@@ -223,7 +227,8 @@ you assume the daemon is wrong.
 
 <img class="section-divider" src="images/generated/divider-ui-v1.svg" alt="Abstract divider showing a local dashboard, charts, and runtime status cards." />
 
-The local UI is where you confirm the runtime is really alive, not just launched. The screenshots
+The [admin UI](configuration.md#embedded-web-ui) is off by default. If you ran with
+`--admin-ui.enabled` and the default listener, open `http://127.0.0.1:8080/ui`. The screenshots
 below were captured from live local runs, with the Overview tab refreshed on May 21, 2026.
 
 <div class="figure-grid quad">
@@ -351,8 +356,8 @@ connector operator does not have Tunnels **Use**, or the local daemon is not run
 
 ### How do I tell whether the local runtime is healthy enough for ChatGPT or Codex?
 
-Check `/readyz` first. Then open `/ui#overview` and `/ui#logs`. A launched process is not enough;
-the runtime needs to be ready.
+Check `/readyz` first. If readiness fails, inspect `/health?details=true` and the process logs.
+If you enabled the dashboard, you can also open `/ui#overview` and `/ui#logs`.
 
 ### Should I use Platform or the admin CLI to create the tunnel?
 

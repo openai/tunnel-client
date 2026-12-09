@@ -28,6 +28,8 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/openai/tunnel-client/pkg/config"
 )
 
 func TestDoctorSuccess(t *testing.T) {
@@ -62,6 +64,8 @@ func TestDoctorSuccess(t *testing.T) {
 	require.Contains(t, stdout, "CHECK mcp_server_reachable")
 	require.Contains(t, stdout, "CHECK oauth_metadata")
 	require.Contains(t, stdout, "CHECK ui")
+	require.Contains(t, stdout, "admin UI disabled")
+	require.NotContains(t, stdout, "/ui")
 	require.Contains(t, stdout, "RESULT ok")
 	require.Contains(t, stdout, "NEXT   tunnel-client run")
 	require.Contains(t, stdout, canonicalTunnelsManagementURL)
@@ -498,7 +502,7 @@ func TestDoctorMissingTunnelIDExplainIncludesConnectorRuntimeNote(t *testing.T) 
 	require.Contains(t, stdout, "Keep the daemon up for connector discovery and every MCP call from ChatGPT.")
 }
 
-func TestDoctorDetectsHealthListenerBindConflictByDefault(t *testing.T) {
+func TestDoctorBindConflictBlocksEnabledUI(t *testing.T) {
 	t.Parallel()
 
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -528,6 +532,7 @@ func TestDoctorDetectsHealthListenerBindConflictByDefault(t *testing.T) {
 		"--control-plane.tunnel-id", "tunnel_0123456789abcdef0123456789abcdef",
 		"--mcp.server-url", "url="+server.URL+"/mcp,channel=main",
 		"--health.listen-addr", listener.Addr().String(),
+		"--admin-ui.enabled",
 	)
 
 	require.Error(t, err)
@@ -622,13 +627,30 @@ func TestDoctorReadsProfileFile(t *testing.T) {
 	require.Contains(t, stdout, "NEXT   tunnel-client run --profile-file "+path)
 }
 
+func TestDoctorUIUsesConfiguredBasePathOnlyWhenEnabled(t *testing.T) {
+	t.Parallel()
+
+	cfg := &config.Config{
+		Health:  config.HealthConfig{ListenAddr: "127.0.0.1:8080"},
+		AdminUI: config.AdminUIConfig{BasePath: "/tools/tunnel"},
+	}
+	disabled := doctorUICheck(cfg, doctorStatusPass)
+	require.Equal(t, doctorStatusSkip, disabled.Status)
+	require.NotContains(t, disabled.Summary, "/ui")
+
+	cfg.AdminUI.Enabled = true
+	enabled := doctorUICheck(cfg, doctorStatusPass)
+	require.Equal(t, doctorStatusPass, enabled.Status)
+	require.Equal(t, "http://127.0.0.1:8080/tools/tunnel/ui", enabled.Summary)
+}
+
 func TestDoctorUsesEphemeralUIHintForPortZero(t *testing.T) {
 	t.Parallel()
 
 	stdout, stderr, err := executeCommand(t, map[string]string{
 		"HOME":                  t.TempDir(),
 		"CONTROL_PLANE_API_KEY": "test-api-key",
-	}, "doctor",
+	}, "doctor", "--admin-ui.enabled",
 		"--control-plane.tunnel-id", "tunnel_0123456789abcdef0123456789abcdef",
 		"--mcp.command", testExecutableCommand(),
 		"--health.listen-addr", "127.0.0.1:0",
@@ -639,7 +661,7 @@ func TestDoctorUsesEphemeralUIHintForPortZero(t *testing.T) {
 	require.Contains(t, stdout, "CHECK health_listener")
 	require.Contains(t, stdout, "ephemeral bind ok")
 	require.Contains(t, stdout, "CHECK ui")
-	require.Contains(t, stdout, "inspect startup summary or HEALTH_URL_FILE")
+	require.Contains(t, stdout, "see the startup summary for the UI URL")
 }
 
 func TestDoctorUsesUnixSocketHealthListener(t *testing.T) {
@@ -650,7 +672,7 @@ func TestDoctorUsesUnixSocketHealthListener(t *testing.T) {
 	stdout, stderr, err := executeCommand(t, map[string]string{
 		"HOME":                  t.TempDir(),
 		"CONTROL_PLANE_API_KEY": "test-api-key",
-	}, "doctor",
+	}, "doctor", "--admin-ui.enabled",
 		"--control-plane.tunnel-id", "tunnel_0123456789abcdef0123456789abcdef",
 		"--mcp.command", testExecutableCommand(),
 		"--health.unix-socket", socketPath,
@@ -660,7 +682,7 @@ func TestDoctorUsesUnixSocketHealthListener(t *testing.T) {
 	require.Contains(t, stdout, "CHECK health_listener")
 	require.Contains(t, stdout, "will bind unix socket "+socketPath)
 	require.Contains(t, stdout, "CHECK ui")
-	require.Contains(t, stdout, "inspect startup summary or HEALTH_URL_FILE for the Unix-socket admin URL")
+	require.Contains(t, stdout, "see the startup summary for the Unix-socket admin URL")
 	_, statErr := os.Stat(socketPath)
 	require.ErrorIs(t, statErr, os.ErrNotExist)
 }

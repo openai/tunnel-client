@@ -722,6 +722,7 @@ func buildEffectiveConfigSnapshot(cfg *config.Config) map[string]any {
 			"ready_timeout": durationForSnapshot(cfg.Cloudflared.ReadyTimeout),
 		},
 		"admin_ui": map[string]any{
+			"enabled":           cfg.AdminUI.Enabled,
 			"allow_remote":      cfg.AdminUI.AllowRemote,
 			"open_browser":      cfg.AdminUI.OpenBrowser,
 			"base_path":         redactString(cfg.AdminUI.BasePath),

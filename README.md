@@ -19,7 +19,7 @@ Use it when:
 - Security will not approve a new inbound firewall rule or public endpoint for
   the MCP server.
 - You want an operator-visible daemon with `/healthz`, `/readyz`, `/metrics`,
-  and `/ui` before a connector or API call depends on it.
+  and an optional dashboard at `/ui` before a connector or API call depends on it.
 
 If you searched for "secure MCP tunnel", "MCP tunnel ChatGPT", "connect local
 MCP server to ChatGPT", "connect local MCP server to Codex", "localhost to
@@ -819,7 +819,7 @@ plugin installed by `tunnel-client codex plugin install`.
   `X-Tunnel-Client-Version` headers for service-side logs and metrics. Each
   process also generates a new opaque `client_instance_id`, sends it as
   `X-Tunnel-Client-Instance-Id`, and includes it in structured logs and the
-  local admin UI for request correlation.
+  optional admin UI for request correlation.
 - Control-plane HTTPS requests can present a separate client certificate/key
   pair using `--control-plane.client-cert` and `--control-plane.client-key`
   (or `CONTROL_PLANE_CLIENT_CERT` / `CONTROL_PLANE_CLIENT_KEY`). When those are
@@ -888,8 +888,12 @@ plugin installed by `tunnel-client codex plugin install`.
 - Metadata is accepted even when `issuer` differs from
   `authorization_servers[0]` (external IdP issuer URLs are supported), with
   mismatch diagnostics preserved in logs/state.
-- It exposes an **admin/health server** (`/healthz`, `/readyz`, `/metrics`) and
-  a lightweight **admin UI** (`/ui`) for operational status.
+- `tunnel-client run` serves health checks and metrics by default. The
+  [admin UI](docs/configuration.md#embedded-web-ui) and its APIs are off by
+  default. If you use the dashboard, log export, or a UI reverse proxy, add
+  `--admin-ui.enabled` to your run command or set `ADMIN_UI_ENABLED=true`.
+  Open `http://127.0.0.1:8080/ui` with the default listener. To have the
+  client open the browser for you, use `--open-web-ui` instead.
 - The admin UI supports a generic reverse-proxy path prefix. Prefix-stripping
   proxies need no base-path setting; prefix-preserving proxies use
   `--admin-ui.base-path`. By default, loopback TCP requests must use

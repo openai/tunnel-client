@@ -16,6 +16,71 @@ import (
 	"github.com/openai/tunnel-client/pkg/healthurl"
 )
 
+func TestDiscoverAdminUI(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name        string
+		status      int
+		contentType string
+		wantUI      bool
+	}{
+		{"enabled", http.StatusOK, "text/html; charset=utf-8", true},
+		{"disabled", http.StatusNotFound, "text/plain", false},
+		{"unrelated handler", http.StatusOK, "application/json", false},
+		{"redirect", http.StatusFound, "text/html", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/.well-known/tunnel-client" {
+					http.NotFound(w, r)
+					return
+				}
+				if r.Method != http.MethodHead || r.URL.Path != "/ui" {
+					t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+				}
+				w.Header().Set("Content-Type", tc.contentType)
+				if tc.status == http.StatusFound {
+					w.Header().Set("Location", "/unexpected")
+				}
+				w.WriteHeader(tc.status)
+			}))
+			defer server.Close()
+			got := DiscoverAdminUI(server.URL + "/healthz")
+			if tc.wantUI {
+				require.Equal(t, server.URL+"/ui", got)
+			} else {
+				require.Empty(t, got)
+			}
+		})
+	}
+}
+
+func TestDiscoverAdminUIValidatesLocalMount(t *testing.T) {
+	t.Parallel()
+	for _, location := range []string{"/tools/tunnel/ui", "https://other.example/ui", "//other.example/ui", "/../ui", "/health/ui", "/tools/ui?query"} {
+		t.Run(location, func(t *testing.T) {
+			t.Parallel()
+			mux := http.NewServeMux()
+			mux.HandleFunc("HEAD /.well-known/tunnel-client", func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Location", location)
+				w.WriteHeader(http.StatusNoContent)
+			})
+			mux.HandleFunc("HEAD /tools/tunnel/ui", func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "text/html")
+			})
+			server := httptest.NewServer(mux)
+			defer server.Close()
+			got := DiscoverAdminUI(server.URL)
+			if location == "/tools/tunnel/ui" {
+				require.Equal(t, server.URL+location, got)
+			} else {
+				require.Empty(t, got)
+			}
+		})
+	}
+}
+
 func TestDiscoverHealthDetailsCompatibility(t *testing.T) {
 	t.Parallel()
 

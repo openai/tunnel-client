@@ -57,6 +57,7 @@ func TestRuntimeAcceptsFullClientGeneratedProfiles(t *testing.T) {
 				"--profile-dir", profileDir,
 			}, runtimeGeneratedProfileLookupEnv(env))
 			require.NoErrorf(t, err, "full client rejected generated profile %s", sample.Name)
+			require.False(t, full.AdminUI.Enabled)
 			require.True(t, bytes.Equal(generated, full.Runtime.ConfigFileContents), "full client changed generated profile bytes")
 
 			cloudflaredRuntime, err := runtimeconfig.Load([]string{

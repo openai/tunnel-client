@@ -47,9 +47,16 @@ component names within a supported schema version. This permits additive
 diagnostics without requiring every reader to upgrade together.
 
 **Automation:** Use the `/health` family when you need the documented schema and
-compatibility rules above. The full client's `/api/status` and `/api/oauth`
-endpoints are admin UI and support snapshots; they do not follow this health
-schema contract.
+compatibility rules above. The full client serves `/api/status` and `/api/oauth`
+only when the [admin UI](configuration.md#embedded-web-ui) is enabled.
+These support snapshots have a separate schema.
+
+If a managed runtime’s recorded health URL is stale, the full client can
+match another local listener by a SHA-256 fingerprint of its tunnel ID, even
+with the UI off. The local-only `HEAD /.well-known/tunnel-client` response
+includes that fingerprint and, when enabled, the dashboard path. These are
+discovery hints, not proof of process ownership. Older clients require a
+matching admin status response. A healthy probe alone cannot identify a tunnel.
 
 ### Stable JSON ordering
 

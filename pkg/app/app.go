@@ -15,6 +15,7 @@ import (
 	"github.com/openai/tunnel-client/pkg/dispatcher"
 	"github.com/openai/tunnel-client/pkg/harpoon"
 	"github.com/openai/tunnel-client/pkg/health"
+	"github.com/openai/tunnel-client/pkg/httpguard"
 	"github.com/openai/tunnel-client/pkg/log"
 	"github.com/openai/tunnel-client/pkg/mcpclient"
 	"github.com/openai/tunnel-client/pkg/metrics"
@@ -84,7 +85,8 @@ func OptionsWithRuntime(cfg *config.Config, runtime RuntimeOptions, opts ...fx.O
 	} else {
 		base = append(base,
 			health.HealthMuxModule,
-			adminui.Module,
+			fx.Invoke(fx.Annotate(registerLocalDiscovery, fx.ParamTags(`name:"admin_mux"`))),
+			adminui.Options(cfg.AdminUI.Enabled),
 			fx.Invoke(func(health.Service) {}),
 		)
 	}
@@ -94,6 +96,20 @@ func OptionsWithRuntime(cfg *config.Config, runtime RuntimeOptions, opts ...fx.O
 	base = append(base, cloudflared.Module)
 
 	return append(base, opts...)
+}
+
+// Managed recovery needs to identify the daemon even when its UI is off.
+// Keep discovery separate from the remotely accessible liveness probes.
+func registerLocalDiscovery(mux *http.ServeMux, cfg *config.Config) {
+	fingerprint := config.TunnelFingerprint(cfg.ControlPlane.TunnelID.String())
+	mux.Handle("HEAD "+config.LocalDiscoveryPath, httpguard.LocalOnly(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set(config.TunnelFingerprintHeader, fingerprint)
+		if cfg.AdminUI.Enabled {
+			w.Header().Set("Content-Location", cfg.AdminUI.BasePath+"/ui")
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}), "runtime discovery requires a local connection"))
 }
 
 func cloudflaredStartTimeout(cfg *config.Config) time.Duration {

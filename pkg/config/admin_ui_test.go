@@ -151,6 +151,50 @@ func TestAdminUIPublicOriginParseErrorDoesNotReflectCredentials(t *testing.T) {
 	}
 }
 
+func TestAdminUIEnablement(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name          string
+		yaml          string
+		env           map[string]string
+		flags         []string
+		enabled, open bool
+	}{
+		{name: "off by default"},
+		{name: "access and proxy settings do not opt in", flags: []string{"--allow-remote-ui", "--admin-ui.base-path=/tools", "--admin-ui.public-origin=https://admin.example.test"}},
+		{name: "headless opt-in", flags: []string{"--admin-ui.enabled"}, enabled: true},
+		{name: "profile opt-in", yaml: "enabled: true", enabled: true},
+		{name: "environment enables over profile", yaml: "enabled: false", env: map[string]string{"ADMIN_UI_ENABLED": "true"}, enabled: true},
+		{name: "flag disables over environment", flags: []string{"--admin-ui.enabled=false"}, env: map[string]string{"ADMIN_UI_ENABLED": "true"}},
+		{name: "legacy browser flag", flags: []string{"--open-web-ui"}, enabled: true, open: true},
+		{name: "legacy browser environment", env: map[string]string{"OPEN_WEB_UI": "true"}, enabled: true, open: true},
+		{name: "legacy browser profile", yaml: "open_browser: true", enabled: true, open: true},
+		{name: "browser opt-in cleared", yaml: "open_browser: true", flags: []string{"--open-web-ui=false"}},
+		{name: "explicit disable in profile", yaml: "enabled: false", flags: []string{"--open-web-ui"}},
+		{name: "explicit disable in environment", yaml: "enabled: true\n  open_browser: true", env: map[string]string{"ADMIN_UI_ENABLED": "false"}},
+		{name: "empty environment cannot re-enable disabled UI", yaml: "enabled: false\n  open_browser: true", env: map[string]string{"ADMIN_UI_ENABLED": ""}},
+		{name: "explicit disable on command line", flags: []string{"--admin-ui.enabled=false", "--open-web-ui"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			args := []string{"--control-plane.tunnel-id", adapterTestTunnelID, "--mcp.server-url", "https://mcp.example.invalid/mcp"}
+			if tc.yaml != "" {
+				args = append(args, "--config", writeAdapterConfig(t, "config_version: 1\nadmin_ui:\n  "+tc.yaml+"\n"))
+			}
+			env := map[string]string{"CONTROL_PLANE_API_KEY": adapterTestAPIKey}
+			maps.Copy(env, tc.env)
+			cfg, err := Load(append(args, tc.flags...), lookupEnvMap(env))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.AdminUI.Enabled != tc.enabled || cfg.AdminUI.OpenBrowser != tc.open {
+				t.Fatalf("Enabled=%t, OpenBrowser=%t, want %t, %t", cfg.AdminUI.Enabled, cfg.AdminUI.OpenBrowser, tc.enabled, tc.open)
+			}
+		})
+	}
+}
+
 func TestAdminUIPathAndOriginPrecedence(t *testing.T) {
 	t.Parallel()
 

@@ -46,6 +46,7 @@ func TestHelpTopicsUseRuntimesCommandSurface(t *testing.T) {
 
 	quickstart, ok := loadHelpTopic("quickstart")
 	require.True(t, ok)
+	require.Contains(t, quickstart, "--admin-ui.enabled")
 	require.Contains(t, quickstart, "tunnel-client runtimes list")
 	require.Contains(t, quickstart, "Use `tunnel-client run ...` when you intentionally want a foreground daemon")
 	require.Contains(t, quickstart, "For a long-lived local runtime managed by Codex")
@@ -109,6 +110,7 @@ func TestTroubleshootingHelpTopicCoversRuntimeDebugging(t *testing.T) {
 		"If /readyz is 200 with a ready detail:",
 		"tunnel-client doctor --profile <name> --explain",
 		"tunnel-client runtimes status <alias>",
+		"--admin-ui.enabled",
 		"curl -fsSJO \"http://127.0.0.1:8080/api/logs/export?minutes=30\"",
 		"docs/troubleshooting.md",
 	} {

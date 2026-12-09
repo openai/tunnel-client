@@ -19,4 +19,4 @@ Recommended path:
 If readiness stays degraded, inspect:
   - the logged oauth_discovery_urls
   - /readyz
-  - the embedded UI at /ui
+  - the embedded UI at /ui if you started the daemon with --admin-ui.enabled

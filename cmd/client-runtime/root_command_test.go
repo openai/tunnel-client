@@ -80,6 +80,7 @@ func TestRuntimeRunHelpOmitsFullAndCloudflaredFlags(t *testing.T) {
 		"--allow-remote-ui",
 		"--open-web-ui",
 		"--admin-ui.base-path",
+		"--admin-ui.enabled",
 		"--admin-ui.public-origin",
 		"--admin-ui.log-buffer-events",
 		"--harpoon.capture-payloads",

@@ -6,7 +6,6 @@ Start with the local operator surfaces before changing config:
   curl -fsS http://127.0.0.1:8080/readyz
   curl -fsS 'http://127.0.0.1:8080/health?details=true'
   curl -fsS http://127.0.0.1:8080/health/mcp
-  open http://127.0.0.1:8080/ui
 
 How to read the result:
   - /healthz is liveness only. "200 live" means the process is running.
@@ -15,7 +14,6 @@ How to read the result:
   - /health/mcp reports observed main stdio discovery; health reads never probe.
   - Stdio can be ready before discovery is observed. Check timestamps and limits.
   - Plain /health is compact by default; --health.show-details defaults to false.
-  - The admin UI shows status, OAuth discovery state, channel routing, logs, and metrics.
 
 Common startup errors:
   - "control plane API key is required": set CONTROL_PLANE_API_KEY, OPENAI_API_KEY,
@@ -47,7 +45,10 @@ Useful diagnostics:
   tunnel-client runtimes status <alias>
   tunnel-client help doctor
 
-Export recent logs:
+Optional admin UI and log export:
+  The UI and log export are off by default. For troubleshooting, add
+  --admin-ui.enabled to your run command. With the default health address:
+  open http://127.0.0.1:8080/ui
   curl -fsSJO "http://127.0.0.1:8080/api/logs/export?minutes=30"
 
 The log archive is redacted and includes recent logs, a point-in-time metrics

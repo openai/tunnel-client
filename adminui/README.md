@@ -4,7 +4,9 @@ Svelte + TypeScript admin UI for `tunnel-client`.
 
 ## Run in dev mode (with proxy)
 
-From repo root:
+Start the full client with `--admin-ui.enabled` on your usual
+`tunnel-client run` command so the proxy can reach the admin APIs.
+In a second terminal, run these commands from the repository root.
 
 ```bash
 cd adminui

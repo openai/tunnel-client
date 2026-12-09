@@ -599,7 +599,7 @@ func (m *Manager) CleanupInventory(opts CleanupOptions) (map[string]any, error) 
 			"classification":  classification,
 			"profile":         local["profile"],
 			"runtime_state":   local["runtime_state"],
-			"live_runtime":    local["live_admin_ui"],
+			"live_runtime":    local["live_runtime"],
 			"cleanup_safe":    classification == "stale_alias",
 			"cleanup_command": "tunnel-client runtimes cleanup --apply",
 		}
@@ -1199,24 +1199,21 @@ func (m *Manager) localRuntimeDetails(root pluginstate.Root, alias string, recor
 	health := managedPathDetails(root, "health", healthURLFile)
 	rawHealthURL := session.ReadManagedHealthURL(root, healthURLFile)
 	probe := session.ProbeHealthEndpoints(rawHealthURL)
-	liveAdmin := m.findLiveAdminUI(root, firstNonEmpty(record.TunnelID, process.TunnelID), session.NormalizeHealthBaseURL(rawHealthURL))
+	liveRuntime := m.findLiveRuntime(root, firstNonEmpty(record.TunnelID, process.TunnelID), session.NormalizeHealthBaseURL(rawHealthURL))
 	effectiveProbe := probe
 	if !probe.Healthz.OK {
-		if liveURL := stringValue(liveAdmin["base_url"]); liveURL != "" {
+		if liveURL := stringValue(liveRuntime["base_url"]); liveURL != "" {
 			effectiveProbe = session.ProbeHealthEndpoints(liveURL)
 		}
 	}
 	health["raw_url"] = rawHealthURL
 	health["base_url"] = probe.BaseURL
 	health["url"] = probe.Healthz.URL
-	if probe.BaseURL != "" {
-		health["ui"] = strings.TrimRight(probe.BaseURL, "/") + "/ui"
-	} else {
-		health["ui"] = ""
-	}
+	health["ui"] = ""
 	health["healthz"] = endpointToMap(probe.Healthz)
 	health["readyz"] = endpointToMap(probe.Readyz)
 	if probe.Healthz.OK {
+		health["ui"] = session.DiscoverAdminUI(rawHealthURL)
 		if detailsURL, mcpURL := session.DiscoverHealthDetails(rawHealthURL); detailsURL != "" {
 			health["health_details_url"] = detailsURL
 			health["mcp_health_url"] = mcpURL
@@ -1225,7 +1222,7 @@ func (m *Manager) localRuntimeDetails(root pluginstate.Root, alias string, recor
 	effectiveHealth := map[string]any{
 		"base_url": effectiveProbe.BaseURL,
 		"url":      effectiveProbe.Healthz.URL,
-		"ui":       uiURLFromBase(effectiveProbe.BaseURL),
+		"ui":       health["ui"],
 		"healthz":  endpointToMap(effectiveProbe.Healthz),
 		"readyz":   endpointToMap(effectiveProbe.Readyz),
 	}
@@ -1236,6 +1233,7 @@ func (m *Manager) localRuntimeDetails(root pluginstate.Root, alias string, recor
 			}
 		}
 	} else if effectiveProbe.Healthz.OK {
+		effectiveHealth["ui"] = liveRuntime["ui_url"]
 		if detailsURL, mcpURL := session.DiscoverHealthDetails(effectiveProbe.BaseURL); detailsURL != "" {
 			effectiveHealth["health_details_url"] = detailsURL
 			effectiveHealth["mcp_health_url"] = mcpURL
@@ -1268,9 +1266,13 @@ func (m *Manager) localRuntimeDetails(root pluginstate.Root, alias string, recor
 	if process.Mode == "tmux" && tmuxRunning {
 		reportedProcessRunning = true
 	}
-	controlPlanePollHealth := controlPlanePollHealthFromLiveAdmin(liveAdmin)
+	liveUI := liveRuntime
+	if stringValue(liveRuntime["ui_url"]) == "" {
+		liveUI = map[string]any{"found": false}
+	}
+	controlPlanePollHealth := controlPlanePollHealthFromLiveAdmin(liveUI)
 	return map[string]any{
-		"runtime_state": runtimeState(runtimeRunning || boolValue(liveAdmin["found"]), effectiveProbe),
+		"runtime_state": runtimeState(runtimeRunning || boolValue(liveRuntime["found"]), effectiveProbe),
 		"issues": localIssues(
 			process,
 			tmuxRunning,
@@ -1278,13 +1280,14 @@ func (m *Manager) localRuntimeDetails(root pluginstate.Root, alias string, recor
 			profile["exists"].(bool),
 			health,
 			log["exists"].(bool),
-			liveAdmin,
+			liveRuntime,
 			controlPlanePollHealth,
 		),
 		"profile":                   profile,
 		"health":                    health,
 		"effective_health":          effectiveHealth,
-		"live_admin_ui":             liveAdmin,
+		"live_runtime":              liveRuntime,
+		"live_admin_ui":             liveUI,
 		"control_plane_poll_health": controlPlanePollHealth,
 		"log":                       log,
 		"tmux": map[string]any{
@@ -1675,8 +1678,12 @@ func runtimeState(runtimeRunning bool, probe session.HealthProbe) string {
 	return "starting"
 }
 
-func (m *Manager) findLiveAdminUI(root pluginstate.Root, tunnelID string, staleBaseURL string) map[string]any {
+func (m *Manager) findLiveRuntime(root pluginstate.Root, tunnelID string, staleBaseURL string) map[string]any {
 	result := map[string]any{"found": false}
+	if tunnelID == "" {
+		return result
+	}
+	fingerprint := config.TunnelFingerprint(tunnelID)
 	healthDir := filepath.Join(root.Path, "health")
 	names, err := session.ManagedFileNames(root, "health")
 	if err != nil {
@@ -1693,19 +1700,36 @@ func (m *Manager) findLiveAdminUI(root pluginstate.Root, tunnelID string, staleB
 		if baseURL == "" || baseURL == staleBaseURL {
 			continue
 		}
-		status, statusErr := fetchAdminJSON(baseURL, "/api/status")
+		info := session.DiscoverLocalRuntime(baseURL)
+		if info.Fingerprint != "" {
+			if info.Fingerprint != fingerprint {
+				continue
+			}
+			if info.UIPath == "" {
+				return map[string]any{
+					"found":                  true,
+					"base_url":               baseURL,
+					"ui_url":                 "",
+					"source_health_url_file": path,
+					"match_reason":           "tunnel_fingerprint",
+				}
+			}
+		}
+		// Legacy clients identify themselves through the admin API.
+		prefix := strings.TrimSuffix(info.UIPath, "/ui")
+		status, statusErr := fetchAdminJSON(baseURL, prefix+"/api/status")
 		if statusErr != nil {
 			continue
 		}
 		statusTunnelID := stringValue(status["control_plane_tunnel_id"])
-		if tunnelID != "" && statusTunnelID != tunnelID {
+		if statusTunnelID != tunnelID {
 			continue
 		}
-		system, _ := fetchAdminJSON(baseURL, "/api/system")
+		system, _ := fetchAdminJSON(baseURL, prefix+"/api/system")
 		result = map[string]any{
 			"found":                  true,
 			"base_url":               baseURL,
-			"ui_url":                 uiURLFromBase(baseURL),
+			"ui_url":                 uiURLFromBase(baseURL + prefix),
 			"source_health_url_file": path,
 			"match_reason":           "control_plane_tunnel_id",
 			"status":                 status,
@@ -1742,8 +1766,8 @@ func fetchAdminJSON(baseURL string, path string) (map[string]any, error) {
 	return payload, nil
 }
 
-func controlPlanePollHealthFromLiveAdmin(liveAdmin map[string]any) map[string]any {
-	system, _ := liveAdmin["system"].(map[string]any)
+func controlPlanePollHealthFromLiveAdmin(liveRuntime map[string]any) map[string]any {
+	system, _ := liveRuntime["system"].(map[string]any)
 	if system == nil {
 		return map[string]any{"state": "unknown", "reason": "no live admin UI system snapshot"}
 	}
@@ -1762,7 +1786,7 @@ func controlPlanePollHealthFromLiveAdmin(liveAdmin map[string]any) map[string]an
 			"history":      summary["history"],
 		}
 	}
-	status, _ := liveAdmin["status"].(map[string]any)
+	status, _ := liveRuntime["status"].(map[string]any)
 	if status != nil && status["control_plane_route"] != nil {
 		return map[string]any{
 			"state":  "unknown",
@@ -1780,7 +1804,7 @@ func uiURLFromBase(baseURL string) string {
 	return strings.TrimRight(baseURL, "/") + "/ui"
 }
 
-func localIssues(process pluginstate.ProcessRecord, tmuxRunning bool, processRunning bool, profileExists bool, health map[string]any, logExists bool, liveAdmin map[string]any, controlPlanePollHealth map[string]any) []string {
+func localIssues(process pluginstate.ProcessRecord, tmuxRunning bool, processRunning bool, profileExists bool, health map[string]any, logExists bool, liveRuntime map[string]any, controlPlanePollHealth map[string]any) []string {
 	issues := []string{}
 	if process.Mode == "tmux" && process.SessionName != "" && !tmuxRunning {
 		issues = append(issues, "recorded tmux session is not running")
@@ -1819,11 +1843,11 @@ func localIssues(process pluginstate.ProcessRecord, tmuxRunning bool, processRun
 		}
 		issues = append(issues, issue)
 	}
-	if process.LogPath != "" && (!tmuxRunning && !processRunning) && logExists {
+	if process.LogPath != "" && !tmuxRunning && !processRunning && !boolValue(liveRuntime["found"]) && logExists {
 		issues = append(issues, "runtime log exists but no active runtime is running")
 	}
-	if boolValue(liveAdmin["found"]) && !boolValue(healthz["ok"]) {
-		issues = append(issues, "recorded health URL looks stale; live admin UI was found at "+stringValue(liveAdmin["base_url"]))
+	if boolValue(liveRuntime["found"]) && !boolValue(healthz["ok"]) {
+		issues = append(issues, "recorded health URL looks stale; live runtime was found at "+stringValue(liveRuntime["base_url"]))
 	}
 	if state := stringValue(controlPlanePollHealth["state"]); state != "" && state != "unknown" && state != "healthy" && state != "direct" {
 		issues = append(issues, "control-plane poll route health is "+state)
@@ -1835,28 +1859,28 @@ func repairActions(alias string, record pluginstate.AliasRecord, process plugins
 	actions := []RepairAction{}
 	profile, _ := local["profile"].(map[string]any)
 	health, _ := local["health"].(map[string]any)
-	liveAdmin, _ := local["live_admin_ui"].(map[string]any)
+	liveRuntime, _ := local["live_runtime"].(map[string]any)
 	pollHealth, _ := local["control_plane_poll_health"].(map[string]any)
-	if profile != nil && !boolValue(profile["exists"]) {
+	if !boolValue(liveRuntime["found"]) && profile != nil && !boolValue(profile["exists"]) {
 		actions = append(actions, RepairAction{
 			ID:      "reconnect_missing_profile",
 			Command: repairCommand(alias, record, process),
 			Reason:  "the recorded runtime profile is missing, so reconnecting rewrites the profile and relaunches the managed runtime",
 		})
 	}
-	if process.Alias == "" || stringValue(local["runtime_state"]) == "stopped" {
+	if !boolValue(liveRuntime["found"]) && (process.Alias == "" || stringValue(local["runtime_state"]) == "stopped") {
 		actions = append(actions, RepairAction{
 			ID:      "start_runtime",
 			Command: repairCommand(alias, record, process),
 			Reason:  "no managed runtime is currently running for this alias",
 		})
 	}
-	if boolValue(liveAdmin["found"]) {
+	if boolValue(liveRuntime["found"]) {
 		if healthz, _ := health["healthz"].(map[string]any); healthz != nil && !boolValue(healthz["ok"]) {
 			actions = append(actions, RepairAction{
 				ID:      "refresh_stale_health_url",
-				Command: "tunnel-client runtimes connect --alias " + alias,
-				Reason:  "the recorded health URL is stale but a live admin UI for the same tunnel was found",
+				Command: "tunnel-client runtimes status " + alias + " --json",
+				Reason:  "verify the matching live runtime and refresh the stale health URL before reconnecting",
 			})
 		}
 	}
@@ -1903,7 +1927,7 @@ func nextStepCommands(actions []RepairAction, extras ...string) []string {
 }
 
 func inventoryClassification(local map[string]any, record pluginstate.AliasRecord, process pluginstate.ProcessRecord) string {
-	if live, _ := local["live_admin_ui"].(map[string]any); boolValue(live["found"]) || boolValue(local["process_running"]) {
+	if live, _ := local["live_runtime"].(map[string]any); boolValue(live["found"]) || boolValue(local["process_running"]) {
 		return "live_runtime"
 	}
 	profile, _ := local["profile"].(map[string]any)

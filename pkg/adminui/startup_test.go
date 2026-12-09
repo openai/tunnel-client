@@ -110,7 +110,7 @@ func TestRegisterStartupNormalizesAdminUIBasePath(t *testing.T) {
 			t.Parallel()
 			var logs bytes.Buffer
 			cfg := &config.Config{
-				AdminUI: config.AdminUIConfig{BasePath: tc.basePath},
+				AdminUI: config.AdminUIConfig{Enabled: true, BasePath: tc.basePath},
 				Health:  config.HealthConfig{ListenAddr: "127.0.0.1:7777"},
 			}
 			lifecycle := fxtest.NewLifecycle(t)
@@ -131,6 +131,29 @@ func TestRegisterStartupNormalizesAdminUIBasePath(t *testing.T) {
 			require.Contains(t, logs.String(), "metrics_url=http://127.0.0.1:7777/metrics")
 		})
 	}
+}
+
+func TestStartupWithoutAdminUI(t *testing.T) {
+	t.Parallel()
+
+	var logs bytes.Buffer
+	cfg := &config.Config{Health: config.HealthConfig{ListenAddr: "127.0.0.1:7777"}}
+	lifecycle := fxtest.NewLifecycle(t)
+	require.NoError(t, registerStartup(startupParams{
+		Lifecycle:     lifecycle,
+		Logger:        slog.New(slog.NewTextHandler(&logs, nil)),
+		Config:        cfg,
+		HealthConfig:  &cfg.Health,
+		AdminUIConfig: &cfg.AdminUI,
+		HealthService: fixedHealthService("127.0.0.1:7777"),
+	}))
+	lifecycle.RequireStart()
+	t.Cleanup(func() { lifecycle.RequireStop() })
+	require.Contains(t, logs.String(), "tunnel-client startup summary")
+	require.Contains(t, logs.String(), "health_url=http://127.0.0.1:7777")
+	require.Contains(t, logs.String(), "metrics_url=http://127.0.0.1:7777/metrics")
+	require.NotContains(t, logs.String(), "WEB UI")
+	require.NotContains(t, logs.String(), "ui_url")
 }
 
 type fixedHealthService string

@@ -36,7 +36,7 @@ type runtimeSubject struct {
 	binary      string
 
 	// Signals emitted only after the binary's Fx start path has completed.
-	// Full client emits an explicit started event after slower UI startup;
+	// Full client emits an explicit started event after startup hooks finish;
 	// runtime entrypoints use a no-op Fx event logger.
 	startupSignals []string
 }
@@ -457,8 +457,7 @@ func assertRuntimeParity(t *testing.T, observations map[string]runtimeObservatio
 	require.LessOrEqual(t, full.shutdownDuration, 10*time.Second)
 	require.LessOrEqual(t, customerRuntime.shutdownDuration, 10*time.Second)
 
-	require.Equal(t, http.StatusOK, full.uiStatus, "full client should keep its admin UI")
-	require.Contains(t, full.uiBody, "tunnel-client")
+	require.Equal(t, http.StatusNotFound, full.uiStatus, "full client should not expose the admin UI by default")
 	require.Equal(t, http.StatusNotFound, customerRuntime.uiStatus, "customer runtime must not expose the admin UI")
 }
 
@@ -527,8 +526,6 @@ func writeRuntimeCompatibilityProfileWithValues(
 		"  url_file: " + runtimeArtifactYAMLScalar(healthURLFile),
 		"process:",
 		"  pid_file: " + runtimeArtifactYAMLScalar(pidFile),
-		"admin_ui:",
-		"  open_browser: false",
 		"log:",
 		"  level: info",
 		"  format: struct-text",

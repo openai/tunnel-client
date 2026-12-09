@@ -16,8 +16,8 @@ Fastest install/build path:
 
 What tunnel-client is for:
   tunnel-client runs the long-lived daemon that connects a local or private MCP server
-  to the OpenAI control plane over an outbound tunnel. Once running, it exposes local
-  operator surfaces at /healthz, /readyz, and /ui.
+  to the OpenAI control plane over an outbound tunnel. The daemon serves
+  /healthz, /readyz, and /metrics. The admin UI and its APIs are off by default.
 
 Canonical setup URLs:
   Tunnels management: https://platform.openai.com/settings/organization/tunnels
@@ -47,7 +47,9 @@ Pick the shortest matching starter sample:
    tunnel-client run --embedded-mcp-stub --control-plane.tunnel-id tunnel_... --health.listen-addr 127.0.0.1:0 --health.url-file /tmp/tunnel-client-health.url
    After startup:
    curl -fsS "$(cat /tmp/tunnel-client-health.url)/readyz"
-   open "$(cat /tmp/tunnel-client-health.url)/ui"
+
+   To use the admin UI, add --admin-ui.enabled to the run command, then visit
+   the UI URL in the startup summary. Use --open-web-ui to enable and open it.
 
    For the same demo tools with stateless MCP handling:
    tunnel-client run --embedded-stateless-mcp-stub --control-plane.tunnel-id tunnel_... --health.listen-addr 127.0.0.1:0

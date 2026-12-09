@@ -1,6 +1,7 @@
 package config
 
 import (
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -16,6 +17,19 @@ import (
 	"github.com/openai/tunnel-client/pkg/tlsconfig"
 	"github.com/openai/tunnel-client/pkg/version"
 )
+
+// LocalDiscoveryPath is served only on the full client's local health listener.
+const LocalDiscoveryPath = "/.well-known/tunnel-client"
+const TunnelFingerprintHeader = "X-Tunnel-Client-Fingerprint"
+
+// TunnelFingerprint lets local tooling correlate a listener without publishing
+// the raw tunnel ID. It is an identifier, not an authentication credential.
+func TunnelFingerprint(tunnelID string) string {
+	if tunnelID == "" {
+		return ""
+	}
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(tunnelID)))
+}
 
 // LogFormat selects the format used for log output.
 //
@@ -81,6 +95,7 @@ type Config struct {
 
 // AdminUIConfig contains full-client-only UI settings.
 type AdminUIConfig struct {
+	Enabled         bool
 	AllowRemote     bool
 	OpenBrowser     bool
 	LogBufferEvents int
@@ -131,8 +146,9 @@ func Load(args []string, lookupEnv func(string) (string, bool)) (*Config, error)
 // full-client extensions.
 func RegisterFlags(fs *pflag.FlagSet) {
 	runtimeconfig.RegisterFlags(fs, runtimeconfig.FlavorFull)
-	fs.Bool("allow-remote-ui", false, "Allow remote access to the embedded web UI and log endpoints (env.ALLOW_REMOTE_UI)")
-	fs.Bool("open-web-ui", false, "Open the embedded web UI in your default browser on startup (env.OPEN_WEB_UI)")
+	fs.Bool("admin-ui.enabled", false, "Serve the embedded web UI and admin APIs on the health listener (env.ADMIN_UI_ENABLED)")
+	fs.Bool("allow-remote-ui", false, "Allow remote access to the UI and log endpoints when enabled (env.ALLOW_REMOTE_UI)")
+	fs.Bool("open-web-ui", false, "Enable and open the web UI in your default browser unless explicitly disabled (env.OPEN_WEB_UI)")
 	fs.Int("admin-ui.log-buffer-events", defaultAdminUILogBufferEvents, "Number of recent log events to keep in memory for the embedded web UI and export archive (env.ADMIN_UI_LOG_BUFFER_EVENTS, max 100000)")
 	fs.String("admin-ui.base-path", "", "Optional path prefix for the embedded web UI when a reverse proxy preserves the prefix (env.ADMIN_UI_BASE_PATH)")
 	fs.String("admin-ui.public-origin", "", "Optional exact HTTP(S) browser origin allowed for embedded web UI actions after the UI network access check (env.ADMIN_UI_PUBLIC_ORIGIN)")
@@ -167,7 +183,7 @@ func LoadFromFlagSetWithMainMCPServerURL(fs *pflag.FlagSet, lookupEnv func(strin
 	if err != nil {
 		return nil, err
 	}
-	capturePayloads, err := getBool(fs, effectiveLookup, "harpoon.capture-payloads", "HARPOON_CAPTURE_PAYLOADS")
+	capturePayloads, err := getBool(fs, effectiveLookup, "harpoon.capture-payloads", "HARPOON_CAPTURE_PAYLOADS", false)
 	if err != nil {
 		return nil, err
 	}
@@ -213,11 +229,17 @@ func fullHarpoonConfig(shared runtimeconfig.HarpoonConfig, capturePayloads bool)
 }
 
 func buildAdminUIConfig(fs *pflag.FlagSet, lookupEnv func(string) (string, bool)) (AdminUIConfig, error) {
-	allowRemote, err := getBool(fs, lookupEnv, "allow-remote-ui", "ALLOW_REMOTE_UI")
+	allowRemote, err := getBool(fs, lookupEnv, "allow-remote-ui", "ALLOW_REMOTE_UI", false)
 	if err != nil {
 		return AdminUIConfig{}, err
 	}
-	openBrowser, err := getBool(fs, lookupEnv, "open-web-ui", "OPEN_WEB_UI")
+	openBrowser, err := getBool(fs, lookupEnv, "open-web-ui", "OPEN_WEB_UI", false)
+	if err != nil {
+		return AdminUIConfig{}, err
+	}
+	// Preserve explicit browser requests from existing profiles while allowing
+	// an explicit false to disable both the UI and browser launch.
+	enabled, err := getBool(fs, lookupEnv, "admin-ui.enabled", "ADMIN_UI_ENABLED", openBrowser)
 	if err != nil {
 		return AdminUIConfig{}, err
 	}
@@ -240,8 +262,9 @@ func buildAdminUIConfig(fs *pflag.FlagSet, lookupEnv func(string) (string, bool)
 		return AdminUIConfig{}, fmt.Errorf("invalid admin-ui.public-origin: %w", err)
 	}
 	return AdminUIConfig{
+		Enabled:         enabled,
 		AllowRemote:     allowRemote,
-		OpenBrowser:     openBrowser,
+		OpenBrowser:     enabled && openBrowser,
 		LogBufferEvents: logBufferEvents,
 		BasePath:        basePath,
 		PublicOrigin:    publicOrigin,
@@ -307,7 +330,7 @@ func getInt(fs *pflag.FlagSet, lookupEnv func(string) (string, bool), flagName, 
 	return value, nil
 }
 
-func getBool(fs *pflag.FlagSet, lookupEnv func(string) (string, bool), flagName, envName string) (bool, error) {
+func getBool(fs *pflag.FlagSet, lookupEnv func(string) (string, bool), flagName, envName string, defaultValue bool) (bool, error) {
 	if flag := fs.Lookup(flagName); flag != nil && flag.Changed {
 		value, err := fs.GetBool(flagName)
 		if err != nil {
@@ -315,14 +338,18 @@ func getBool(fs *pflag.FlagSet, lookupEnv func(string) (string, bool), flagName,
 		}
 		return value, nil
 	}
-	if raw, ok := lookupEnv(envName); ok && raw != "" {
+	if raw, ok := lookupEnv(envName); ok {
+		// An empty override must not implicitly enable the UI via open_browser.
+		if raw == "" {
+			return false, nil
+		}
 		value, err := strconv.ParseBool(raw)
 		if err != nil {
 			return false, fmt.Errorf("parse %s: %w", envName, err)
 		}
 		return value, nil
 	}
-	return false, nil
+	return defaultValue, nil
 }
 
 // WriteUsage keeps the full-client presentation while shared flag help comes
@@ -355,7 +382,7 @@ func WriteUsage(fs *pflag.FlagSet, w io.Writer) {
 	_, _ = fmt.Fprintln(fs.Output(), "  tunnel-client init --profile sample_mcp_with_dcr --tunnel-id tunnel_... --mcp-server-url http://127.0.0.1:3001/mcp")
 	_, _ = fmt.Fprintln(fs.Output(), "  tunnel-client doctor --profile sample_mcp_with_dcr")
 	_, _ = fmt.Fprintln(fs.Output(), "  tunnel-client profiles samples list")
-	_, _ = fmt.Fprintln(fs.Output(), "  UI convention: http://<health.listen-addr>/ui")
+	_, _ = fmt.Fprintln(fs.Output(), "  Add --admin-ui.enabled to serve the optional UI at http://<health.listen-addr>/ui")
 	_, _ = fmt.Fprintln(fs.Output(), "\nEnvironment variables:")
 	_, _ = fmt.Fprintln(fs.Output(), "  CONTROL_PLANE_API_KEY\tAPI key used to authenticate to the tunnel control plane (unless using AWS workload identity)")
 	_, _ = fmt.Fprintln(fs.Output(), "  CONTROL_PLANE_AWS_IDENTITY_PROVIDER_ID, CONTROL_PLANE_AWS_SERVICE_ACCOUNT_ID\tOpenAI IDs for AWS workload identity")
@@ -374,8 +401,9 @@ func WriteUsage(fs *pflag.FlagSet, w io.Writer) {
 	_, _ = fmt.Fprintln(fs.Output(), "  HEALTH_LISTEN_ADDR\tHealth/admin listen address; use :0 to request an ephemeral port (optional)")
 	_, _ = fmt.Fprintln(fs.Output(), "  HEALTH_UNIX_SOCKET\tHealth/admin Unix socket path; when set, tunnel-client does not bind TCP for health/admin (optional)")
 	_, _ = fmt.Fprintln(fs.Output(), "  HEALTH_URL_FILE\tWrite the resolved health base URL after startup; recommended with HEALTH_LISTEN_ADDR=:0 or HEALTH_UNIX_SOCKET (optional)")
+	_, _ = fmt.Fprintln(fs.Output(), "  ADMIN_UI_ENABLED\tServe the embedded web UI and admin APIs on the health listener (default off)")
 	_, _ = fmt.Fprintln(fs.Output(), "  ALLOW_REMOTE_UI\tSet to true to allow non-loopback access to the embedded web UI (optional)")
-	_, _ = fmt.Fprintln(fs.Output(), "  OPEN_WEB_UI\tSet to true to open the embedded web UI in a browser on startup (optional)")
+	_, _ = fmt.Fprintln(fs.Output(), "  OPEN_WEB_UI\tEnable and open the web UI in a browser unless explicitly disabled (optional)")
 	_, _ = fmt.Fprintln(fs.Output(), "  ADMIN_UI_LOG_BUFFER_EVENTS\tRecent log-event capacity for the embedded web UI and export archive (optional)")
 	_, _ = fmt.Fprintln(fs.Output(), "  ADMIN_UI_BASE_PATH\tOptional path prefix for the embedded web UI when a reverse proxy preserves the prefix")
 	_, _ = fmt.Fprintln(fs.Output(), "  ADMIN_UI_PUBLIC_ORIGIN\tOptional exact HTTP(S) browser origin allowed for embedded web UI actions after the UI network access check")

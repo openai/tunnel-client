@@ -30,6 +30,7 @@ const (
 var (
 	fullOnlyAdapterFlags = []string{
 		"admin-ui.base-path",
+		"admin-ui.enabled",
 		"admin-ui.log-buffer-events",
 		"admin-ui.public-origin",
 		"allow-remote-ui",
@@ -571,6 +572,7 @@ func TestFullAndRuntimeAcceptDefaultEquivalentFullOnlyEnvironment(t *testing.T) 
 		name  string
 		value string
 	}{
+		{name: "ADMIN_UI_ENABLED", value: "false"},
 		{name: "ALLOW_REMOTE_UI", value: "false"},
 		{name: "OPEN_WEB_UI", value: "false"},
 		{name: "ADMIN_UI_LOG_BUFFER_EVENTS", value: "2000"},
@@ -1061,6 +1063,7 @@ mcp:
   server_urls:
     - url: https://mcp.example.invalid/mcp
 admin_ui:
+  enabled: false
   allow_remote: false
   open_browser: false
   log_buffer_events: 2000
@@ -1088,6 +1091,7 @@ func TestRuntimeRejectsNonDefaultFullOnlyProfileValues(t *testing.T) {
 	t.Parallel()
 
 	cases := map[string]string{
+		"admin_ui.enabled":           "admin_ui:\n  enabled: true",
 		"admin_ui.allow_remote":      "admin_ui:\n  allow_remote: true",
 		"admin_ui.open_browser":      "admin_ui:\n  open_browser: true",
 		"admin_ui.log_buffer_events": "admin_ui:\n  log_buffer_events: 2001",

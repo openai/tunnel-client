@@ -167,8 +167,9 @@ Security-relevant defaults:
 - Tunnel-client control-plane calls require the tunnel client's runtime API key;
   this key is separate from MCP-server authentication.
 - The MCP server does not need a public listener.
-- The admin UI and log endpoints are loopback-only by default unless
-  `--allow-remote-ui` is enabled.
+- The full client leaves the admin UI and its log endpoints off by default.
+  With `--admin-ui.enabled`, they share the health listener and accept local
+  connections only unless you also set `--allow-remote-ui`.
 - A custom CA bundle can extend trust for outbound TLS connections.
 - MCP mTLS can be configured when the private MCP server requires client
   certificate authentication.
@@ -223,8 +224,8 @@ Choose the pattern that matches the MCP server's deployment model:
   server are limited separately by `mcp.max-concurrent-requests`.
 - **MCP client**: `pkg/mcpclient` handles Streamable HTTP MCP, stdio MCP, header
   forwarding, and startup probing.
-- **Channel state and admin UI**: `pkg/adminui` exposes channel status, OAuth
-  state, Harpoon state, log export, and the embedded web UI.
+- **Channel state and admin UI**: When enabled, `pkg/adminui` exposes channel
+  status, OAuth state, Harpoon state, log export, and the embedded web UI.
 - **Operations surface**: `pkg/health`, `pkg/metrics`, `pkg/log`, and
   `pkg/process` provide health checks, readiness, Prometheus metrics, structured
   logging, and optional PID-file lifecycle.

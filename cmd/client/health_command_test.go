@@ -36,6 +36,7 @@ func TestHealthCommandWithURLFileAndPIDFile(t *testing.T) {
 	require.NoError(t, err, stderr)
 	require.Empty(t, stderr)
 	require.Contains(t, stdout, "Locator: url_file="+urlFile)
+	require.NotContains(t, stdout, "UI URL:")
 	require.Contains(t, stdout, "Healthz: PASS")
 	require.Contains(t, stdout, "Readyz: PASS")
 	require.Contains(t, stdout, "Process: PASS")
@@ -62,6 +63,7 @@ func TestHealthCommandPortSugar(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(stdout), &report))
 	require.Equal(t, "ok", report.Result)
 	require.Equal(t, server.URL, report.BaseURL)
+	require.NotContains(t, stdout, `"ui_url"`)
 	require.True(t, report.Healthz.OK)
 	require.True(t, report.Readyz.OK)
 }

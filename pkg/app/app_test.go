@@ -3,6 +3,8 @@ package app
 import (
 	"context"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -13,6 +15,35 @@ import (
 	"github.com/openai/tunnel-client/pkg/runtimeapp"
 	"github.com/openai/tunnel-client/pkg/runtimeconfig"
 )
+
+func TestRuntimeDiscoveryIsLocalOnly(t *testing.T) {
+	t.Parallel()
+	mux := http.NewServeMux()
+	registerLocalDiscovery(mux, &config.Config{
+		AdminUI:      config.AdminUIConfig{Enabled: true, BasePath: "/tools/tunnel", AllowRemote: true},
+		ControlPlane: config.ControlPlaneConfig{TunnelID: "tunnel_123"},
+	})
+	for _, tc := range []struct {
+		peer, host string
+		wantStatus int
+		wantPath   string
+	}{
+		{"127.0.0.1:1234", "localhost", http.StatusNoContent, "/tools/tunnel/ui"},
+		{"127.0.0.1:1234", "other.example", http.StatusForbidden, ""},
+		{"192.0.2.1:1234", "localhost", http.StatusForbidden, ""},
+	} {
+		req := httptest.NewRequest(http.MethodHead, "http://"+tc.host+config.LocalDiscoveryPath, nil)
+		req.RemoteAddr = tc.peer
+		resp := httptest.NewRecorder()
+		mux.ServeHTTP(resp, req)
+		if tc.wantStatus == http.StatusForbidden && resp.Header().Get(config.TunnelFingerprintHeader) != "" {
+			t.Fatal("denied discovery returned a fingerprint")
+		}
+		if got := resp.Header().Get("Content-Location"); resp.Code != tc.wantStatus || got != tc.wantPath {
+			t.Errorf("peer %q Host %q got %d %q, want %d %q", tc.peer, tc.host, resp.Code, got, tc.wantStatus, tc.wantPath)
+		}
+	}
+}
 
 func TestCloudflaredStartTimeoutIncludesManagedRuntimeFetchBudget(t *testing.T) {
 	t.Parallel()

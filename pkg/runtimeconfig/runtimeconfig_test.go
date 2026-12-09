@@ -57,6 +57,7 @@ func TestRuntimeSettingAllowlistsStayExplicitAndCurrent(t *testing.T) {
 
 	assertExactRuntimeSettingList(t, "full-only flags", fullOnlyFlags, []string{
 		"admin-ui.base-path",
+		"admin-ui.enabled",
 		"admin-ui.log-buffer-events",
 		"admin-ui.public-origin",
 		"allow-remote-ui",
@@ -70,6 +71,7 @@ func TestRuntimeSettingAllowlistsStayExplicitAndCurrent(t *testing.T) {
 	}
 	assertExactRuntimeSettingList(t, "full-only environment", fullOnlyEnvironmentNames, []string{
 		"ADMIN_UI_BASE_PATH",
+		"ADMIN_UI_ENABLED",
 		"ADMIN_UI_LOG_BUFFER_EVENTS",
 		"ADMIN_UI_PUBLIC_ORIGIN",
 		"ALLOW_REMOTE_UI",
@@ -151,6 +153,7 @@ mcp:
   server_urls:
     - url: https://mcp.example.invalid/mcp
 admin_ui:
+  enabled: false
   open_browser: false
   base_path: ""
   public_origin: ""
@@ -165,6 +168,7 @@ func TestRuntimeRejectsNonDefaultAdminUIKeys(t *testing.T) {
 	t.Parallel()
 
 	for key, value := range map[string]string{
+		"enabled":           "true",
 		"allow_remote":      "true",
 		"log_buffer_events": "2001",
 		"base_path":         "/tunnel",
@@ -199,6 +203,7 @@ func TestRuntimeAcceptsDefaultEquivalentFullOnlyEnvironment(t *testing.T) {
 		name  string
 		value string
 	}{
+		{name: "ADMIN_UI_ENABLED", value: "false"},
 		{name: "ALLOW_REMOTE_UI", value: "false"},
 		{name: "OPEN_WEB_UI", value: "false"},
 		{name: "ADMIN_UI_LOG_BUFFER_EVENTS", value: "2000"},
@@ -228,6 +233,7 @@ func TestRuntimeRejectsNonDefaultFullOnlyEnvironment(t *testing.T) {
 	t.Parallel()
 
 	nonDefaultValue := map[string]string{
+		"ADMIN_UI_ENABLED":           "true",
 		"ALLOW_REMOTE_UI":            "true",
 		"OPEN_WEB_UI":                "true",
 		"ADMIN_UI_LOG_BUFFER_EVENTS": "2001",

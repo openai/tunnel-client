@@ -413,7 +413,7 @@ func TestFullClientOAuthTerminalDiscoveryHealth(t *testing.T) {
 // TestRuntimeCompatibilityMatchesFullClientSharedSurface launches the real
 // complete client and customer runtime through equivalent isolated profiles and
 // the same environment path. It compares only behavior that the runtime promises to
-// retain; /ui remains a deliberate full-client-only surface.
+// retain. The full client also keeps /ui off until explicitly enabled.
 func TestRuntimeCompatibilityMatchesFullClientSharedSurface(t *testing.T) {
 	runtimeSkipUnixSignals(t)
 	t.Parallel()

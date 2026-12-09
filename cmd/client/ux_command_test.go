@@ -143,6 +143,12 @@ func TestInitWritesValidatedProfile(t *testing.T) {
 	data, readErr := os.ReadFile(path)
 	require.NoError(t, readErr)
 	require.NoError(t, config.ValidateProfileBytes(path, data))
+	cfg, err := config.Load([]string{"--profile-file", path}, runtimeGeneratedProfileLookupEnv(map[string]string{
+		"CONTROL_PLANE_API_KEY": "test-api-key",
+	}))
+	require.NoError(t, err)
+	require.True(t, cfg.AdminUI.Enabled)
+	require.True(t, cfg.AdminUI.OpenBrowser)
 	require.Contains(t, string(data), `url_path: "/chatgpttunnelgateway/dev/us"`)
 	require.Contains(t, stdout, "Created profile demo")
 	require.Contains(t, stdout, "tunnel-client doctor --profile demo")

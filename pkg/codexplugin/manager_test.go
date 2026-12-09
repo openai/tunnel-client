@@ -1,7 +1,9 @@
 package codexplugin
 
 import (
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -18,6 +20,87 @@ import (
 	pluginstate "github.com/openai/tunnel-client/pkg/codexplugin/state"
 	adminapi "github.com/openai/tunnel-client/pkg/controlplane/admin"
 )
+
+func TestStaleAliasDoesNotAdoptUnidentifiedHealthListener(t *testing.T) {
+	t.Parallel()
+	root := pluginstate.Root{Path: t.TempDir()}
+	require.NoError(t, pluginstate.EnsureDirs(root))
+	mux := http.NewServeMux()
+	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+	server := httptest.NewServer(mux)
+	defer server.Close()
+	path := filepath.Join(root.Path, "health", "other.url")
+	require.NoError(t, os.WriteFile(path, []byte(server.URL+"/healthz\n"), 0o600))
+
+	manager := NewManager(testLookupEnv(nil), session.Runtime{})
+	live := manager.findLiveRuntime(root, "tunnel_123", "http://127.0.0.1:1")
+	require.Equal(t, false, live["found"])
+	require.NotContains(t, live, "ui_url")
+	require.Equal(t, "unknown", controlPlanePollHealthFromLiveAdmin(live)["state"])
+}
+
+func TestStaleAliasRecoversWithoutAdminUI(t *testing.T) {
+	t.Parallel()
+	root := pluginstate.Root{Path: t.TempDir()}
+	require.NoError(t, pluginstate.EnsureDirs(root))
+	mux := http.NewServeMux()
+	mux.HandleFunc("HEAD /.well-known/tunnel-client", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("X-Tunnel-Client-Fingerprint", fmt.Sprintf("%x", sha256.Sum256([]byte("tunnel_123"))))
+		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	mux.HandleFunc("/readyz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	mux.HandleFunc("/api/", func(_ http.ResponseWriter, r *http.Request) { t.Errorf("unexpected admin request %s", r.URL.Path) })
+	server := httptest.NewServer(mux)
+	defer server.Close()
+	stale := session.ProfileHealthURLFile("stale", root)
+	require.NoError(t, os.WriteFile(stale, []byte("http://127.0.0.1:1/healthz\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(root.Path, "health", "live.url"), []byte(server.URL+"\n"), 0o600))
+
+	manager := NewManager(testLookupEnv(nil), session.Runtime{})
+	record := pluginstate.AliasRecord{Alias: "stale", TunnelID: "tunnel_123", HealthURLFile: stale}
+	process := pluginstate.ProcessRecord{}
+	local := manager.localRuntimeDetails(root, record.Alias, record, process)
+	require.Equal(t, "ready", local["runtime_state"])
+	require.Equal(t, server.URL, local["effective_health"].(map[string]any)["base_url"])
+	require.Equal(t, false, local["live_admin_ui"].(map[string]any)["found"])
+	require.Equal(t, "live_runtime", inventoryClassification(local, record, process))
+	actions := repairActions(record.Alias, record, process, local, "")
+	requireRepairAction(t, actions, "refresh_stale_health_url")
+	for _, action := range actions {
+		require.NotEqual(t, "start_runtime", action.ID)
+		require.NotEqual(t, "reconnect_missing_profile", action.ID)
+	}
+	require.Equal(t, false, manager.findLiveRuntime(root, "different", "http://127.0.0.1:1")["found"])
+}
+
+func TestStaleAliasDiscoversPrefixedAdminAPI(t *testing.T) {
+	t.Parallel()
+	root := pluginstate.Root{Path: t.TempDir()}
+	require.NoError(t, pluginstate.EnsureDirs(root))
+	mux := http.NewServeMux()
+	mux.HandleFunc("HEAD /.well-known/tunnel-client", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Location", "/tools/tunnel/ui")
+		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("/tools/tunnel/api/status", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"control_plane_tunnel_id":"tunnel_123"}`))
+	})
+	mux.HandleFunc("/tools/tunnel/api/system", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"proxy_health":[]}`))
+	})
+	server := httptest.NewServer(mux)
+	defer server.Close()
+	path := filepath.Join(root.Path, "health", "live.url")
+	require.NoError(t, os.WriteFile(path, []byte(server.URL+"/healthz\n"), 0o600))
+	manager := NewManager(testLookupEnv(nil), session.Runtime{})
+	live := manager.findLiveRuntime(root, "tunnel_123", "http://127.0.0.1:1")
+	require.Equal(t, server.URL, live["base_url"])
+	require.Equal(t, server.URL+"/tools/tunnel/ui", live["ui_url"])
+	require.Contains(t, live["system"], "proxy_health")
+}
 
 func TestStatusReconcilesStaleAliasHealthURLWithLiveRuntimeAndPollHealth(t *testing.T) {
 	t.Parallel()

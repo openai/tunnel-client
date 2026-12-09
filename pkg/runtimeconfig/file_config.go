@@ -87,6 +87,7 @@ type fileHealthConfig struct {
 // validation for every flavor. Runtime flavors accept only disabled/default
 // values; pkg/config consumes the values only for the full client.
 type fileAdminUICompat struct {
+	Enabled         *bool   `yaml:"enabled"`
 	AllowRemote     *bool   `yaml:"allow_remote"`
 	OpenBrowser     *bool   `yaml:"open_browser"`
 	LogBufferEvents *int    `yaml:"log_buffer_events"`
@@ -291,6 +292,9 @@ func (c fileCloudflaredConfig) configured() bool {
 }
 
 func (c fileConfig) validateRuntimeFullOnlyCompatibility() error {
+	if c.AdminUI.Enabled != nil && *c.AdminUI.Enabled {
+		return fmt.Errorf("runtime configuration rejects non-default admin_ui.enabled")
+	}
 	if c.AdminUI.AllowRemote != nil && *c.AdminUI.AllowRemote {
 		return fmt.Errorf("runtime configuration rejects non-default admin_ui.allow_remote")
 	}
@@ -417,6 +421,7 @@ func (c fileConfig) toEnv(lookupEnv func(string) (string, bool)) (map[string]str
 	}
 	setString(env, "HEALTH_URL_FILE", c.Health.URLFile)
 	setBool(env, "HEALTH_SHOW_DETAILS", c.Health.ShowDetails)
+	setBool(env, "ADMIN_UI_ENABLED", c.AdminUI.Enabled)
 	setBool(env, "ALLOW_REMOTE_UI", c.AdminUI.AllowRemote)
 	setBool(env, "OPEN_WEB_UI", c.AdminUI.OpenBrowser)
 	setInt(env, "ADMIN_UI_LOG_BUFFER_EVENTS", c.AdminUI.LogBufferEvents)

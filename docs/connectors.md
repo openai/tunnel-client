@@ -177,7 +177,9 @@ Common deployment additions:
 - `CONTROL_PLANE_BASE_URL`: host root only, usually `https://api.openai.com`. <!-- citadel-ignore: public endpoint example for external tunnel-client config -->
   Do not include `/v1/tunnel`.
 - `HEALTH_LISTEN_ADDR` and `HEALTH_URL_FILE`: useful when the runtime manager
-  needs the resolved `/healthz`, `/readyz`, and `/ui` base URL.
+  needs the resolved base URL for health checks and metrics.
+- `ADMIN_UI_ENABLED=true` enables the full client's optional `/ui` dashboard
+  and its admin APIs on the health listener.
 - `TUNNEL_CLIENT_HTTP_PROXY`, `CONTROL_PLANE_HTTP_PROXY`, `MCP_HTTP_PROXY`, and
   `HARPOON_HTTP_PROXY`: explicit proxy references for global/control-plane/MCP/
   Harpoon traffic. These can be raw proxy URLs or `env:VAR` references.

@@ -59,14 +59,22 @@ tunnel-client help quickstart
 tunnel-client help samples
 ```
 
-The recommended binary-first path is:
+For a local demo with the optional dashboard, start the full client with
+`--admin-ui.enabled`. Omit that flag if you only need health checks.
 
 ```bash
 health_url_file="$(mktemp "${TMPDIR:-/tmp}/tunnel-client-health.XXXXXX.url")"
-tunnel-client run --embedded-mcp-stub --control-plane.tunnel-id tunnel_0123456789abcdef0123456789abcdef --health.listen-addr 127.0.0.1:0 --health.url-file "$health_url_file"
-curl -fsS "$(cat "$health_url_file")/readyz"
-open "$(cat "$health_url_file")/ui"
+tunnel-client run \
+  --admin-ui.enabled \
+  --embedded-mcp-stub \
+  --control-plane.tunnel-id tunnel_0123456789abcdef0123456789abcdef \
+  --health.listen-addr 127.0.0.1:0 \
+  --health.url-file "$health_url_file"
 ```
+
+Leave the process running. In another terminal, append `/readyz` to the
+`health_url` from the startup summary to check readiness. If you enabled the
+dashboard, open the printed `ui_url` in your browser.
 
 For the same demo tools with stateless MCP handling, use:
 
@@ -145,11 +153,12 @@ Other fast starts:
   then
   `tunnel-client init --sample sample_mcp_with_dcr --profile sample_mcp_with_dcr --tunnel-id tunnel_... --mcp-server-url http://127.0.0.1:NNNN/mcp`
 
-The embedded UI is served from the health listener. With the default
-`127.0.0.1:8080`, the UI is at `http://127.0.0.1:8080/ui`.
-If you set `HEALTH_LISTEN_ADDR=:0` or `--health.listen-addr=:0`, the OS picks
-an ephemeral port at startup; use `HEALTH_URL_FILE` or `--health.url-file` if
-another tool needs the resolved UI URL.
+The [embedded UI](configuration.md#embedded-web-ui) is off by default.
+Add `--admin-ui.enabled` to your run command to serve it on the health listener
+at `http://127.0.0.1:8080/ui` with the default address.
+For an ephemeral loopback port, set `--health.listen-addr=127.0.0.1:0`. Use
+`HEALTH_URL_FILE` or `--health.url-file` to save the resolved base URL for
+another tool.
 
 If Codex is installed locally and you want the plugin surface instead of the raw
 binary flow, install it directly from the binary:

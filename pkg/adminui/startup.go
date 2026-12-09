@@ -98,19 +98,20 @@ func registerStartup(p startupParams) error {
 				return fmt.Errorf("adminui: health URL could not be determined (health_addr=%s)", healthAddr)
 			}
 
-			uiURL := baseURL + basePath + "/ui"
+			uiURL := ""
+			summaryLogger := logger
+			if p.AdminUIConfig.Enabled {
+				uiURL = baseURL + basePath + "/ui"
+				summaryLogger = logger.With(slog.String("ui_url", uiURL))
+				summaryLogger.InfoContext(ctx, "🌐 WEB UI: "+uiURL,
+					slog.String("health_url", baseURL),
+					slog.String("metrics_url", baseURL+"/metrics"),
+				)
+			}
 			summary := buildStartupSummary(p.Config, baseURL, uiURL, p.ProbeState, p.OAuthState, codexplugin.Detect(os.LookupEnv))
-			// Put the URL directly in the message so it pops in terminal output,
-			// even when users don't expand structured fields.
-			logger.InfoContext(ctx, "🌐 WEB UI: "+uiURL,
-				slog.String("ui_url", uiURL),
-				slog.String("health_url", baseURL),
-				slog.String("metrics_url", baseURL+"/metrics"),
-			)
-			logger.InfoContext(ctx, "tunnel-client startup summary",
+			summaryLogger.InfoContext(ctx, "tunnel-client startup summary",
 				slog.String("health_url", summary.HealthURL),
 				slog.String("health_url_file", summary.HealthURLFile),
-				slog.String("ui_url", summary.UIURL),
 				slog.String("metrics_url", summary.MetricsURL),
 				slog.String("config_source", summary.ConfigSource),
 				slog.String("profile_name", summary.ProfileName),
@@ -132,9 +133,9 @@ func registerStartup(p startupParams) error {
 				)
 			}
 
-			if p.AdminUIConfig.OpenBrowser {
-				if err := openBrowser(uiURL); err != nil {
-					logger.WarnContext(ctx, "failed to open web UI in browser", slog.String("ui_url", uiURL), slog.String("error", err.Error()))
+			if summary.UIURL != "" && p.AdminUIConfig.OpenBrowser {
+				if err := openBrowser(summary.UIURL); err != nil {
+					logger.WarnContext(ctx, "failed to open web UI in browser", slog.String("ui_url", summary.UIURL), slog.String("error", err.Error()))
 				}
 			}
 			return nil

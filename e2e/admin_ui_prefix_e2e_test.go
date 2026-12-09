@@ -4,7 +4,9 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"io"
 	"mime"
 	"net/http"
@@ -12,6 +14,8 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -36,6 +40,75 @@ var adminUIPrefixJSONRoutes = []string{
 	"/api/codex/events?limit=1",
 }
 
+// The same binary and health listener must serve probes and deliver MCP work
+// without mounting any UI handlers. The scenario harness checks both.
+func TestRuntimeAdminUIOffByDefault(t *testing.T) {
+	runtimeSkipUnixSignals(t)
+	t.Parallel()
+
+	subjects := runtimeSubjectsWithBinaries(t, runtimeFullSubject())
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{name: "default"},
+		{name: "proxy settings alone", args: []string{"--allow-remote-ui", "--admin-ui.base-path=/tools/tunnel", "--admin-ui.public-origin=" + adminUIPrefixPublicOrigin}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			observations := runRuntimeScenario(t, subjects, func(t *testing.T) runtimeScenario {
+				profile, healthFile, pidFile := writeRuntimeCompatibilityProfile(t)
+				return runtimeScenario{
+					name: tc.name, profilePath: profile, healthURLFile: healthFile, pidFile: pidFile,
+					options: runtimeRunOptions{
+						args: tc.args,
+						afterReady: func(t *testing.T, run *runtimeSubjectRun) {
+							data, err := os.ReadFile(run.healthURLFile)
+							require.NoError(t, err)
+							backend := strings.TrimSpace(string(data))
+							client := adminUIPrefixHTTPClient(t)
+							assertAdminUIAbsent(t, client, backend)
+							assertAdminUIAbsent(t, client, backend+"/tools/tunnel")
+
+							req, err := http.NewRequestWithContext(t.Context(), http.MethodHead, backend+"/.well-known/tunnel-client", nil)
+							require.NoError(t, err)
+							resp, _ := doAdminUIPrefix(t, client, req)
+							require.Equal(t, http.StatusNoContent, resp.StatusCode)
+							require.Equal(t, fmt.Sprintf("%x", sha256.Sum256([]byte(runtimeArtifactTunnelID))), resp.Header.Get("X-Tunnel-Client-Fingerprint"))
+							require.Empty(t, resp.Header.Values("Content-Location"))
+							require.Empty(t, resp.Header.Values("Location"))
+						},
+					},
+				}
+			})
+			output := observations["full"].output
+			require.NotContains(t, output, "WEB UI:")
+			require.NotContains(t, output, "ui_url")
+			require.NotContains(t, output, "admin ui enabled")
+		})
+	}
+}
+
+func TestRuntimeAdminUIEnabledOnUnixSocket(t *testing.T) {
+	runtimeSkipUnixSignals(t)
+	t.Parallel()
+	profile, healthFile, pidFile := writeRuntimeCompatibilityProfile(t)
+	// Leave room for the socket name within the platform path limit.
+	dir, err := os.MkdirTemp("/tmp", "ui-")
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, os.RemoveAll(dir)) })
+	obs := runRuntimeSubject(t, runtimeFullSubject(), runtimeScenario{
+		name: "unix", profilePath: profile, healthURLFile: healthFile, pidFile: pidFile,
+		options: runtimeRunOptions{
+			env:  map[string]string{"ADMIN_UI_ENABLED": "true"},
+			args: []string{"--health.unix-socket", filepath.Join(dir, "health.sock")},
+		},
+	})
+	require.Equal(t, http.StatusOK, obs.uiStatus)
+	require.Contains(t, obs.uiBody, "tunnel-client")
+	require.Contains(t, obs.output, "WEB UI:")
+}
+
 // TestRuntimeAdminUIProxyPrefixes exercises the shipped binary through the two
 // common proxy path contracts: stripping an external prefix and preserving a
 // prefix configured on the application. It checks the HTML and HTTP boundary;
@@ -50,14 +123,14 @@ func TestRuntimeAdminUIProxyPrefixes(t *testing.T) {
 		basePath     string
 		publicOrigin string
 	}{
-		{name: "default"},
+		{name: "root"},
 		{name: "native-prefix", basePath: "/tools/tunnel", publicOrigin: adminUIPrefixPublicOrigin},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			runRuntimeScenario(t, subjects, func(t *testing.T) runtimeScenario {
 				profile, healthFile, pidFile := writeRuntimeCompatibilityProfile(t)
-				var args []string
+				args := []string{"--admin-ui.enabled"}
 				if tc.basePath != "" {
 					args = append(args, "--admin-ui.base-path="+tc.basePath)
 				}
@@ -95,9 +168,20 @@ func assertAdminUIPrefixDeployment(t *testing.T, run *runtimeSubjectRun, basePat
 	backend := strings.TrimSpace(string(healthURL))
 	client := adminUIPrefixHTTPClient(t)
 
+	// A separate health command has only the daemon's URL file, not its flags.
+	cmd := exec.CommandContext(t.Context(), run.subject.binary, "health", "--json", "--url-file", run.healthURLFile)
+	cmd.Env = runtimeArtifactEnvironment(nil)
+	output, err := cmd.Output()
+	require.NoError(t, err)
+	var report struct {
+		UIURL string `json:"ui_url"`
+	}
+	require.NoError(t, json.Unmarshal(output, &report))
+	require.Equal(t, backend+basePath+"/ui", report.UIURL)
+
 	frontends := []adminUIPrefixFrontend{{name: "direct", origin: backend, mount: basePath}}
 	if basePath == "" {
-		// Both frontends share the same unconfigured binary. This checks
+		// Both frontends share the same root mount. This checks
 		// that one external mount cannot determine another mount's URLs.
 		for _, prefix := range []string{"/tools/tunnel", "/another/nested/tunnel"} {
 			frontends = append(frontends, adminUIPrefixFrontend{
@@ -123,16 +207,21 @@ func assertAdminUIPrefixDeployment(t *testing.T, run *runtimeSubjectRun, basePat
 	if basePath != "" {
 		// Native mounting moves admin routes while the harness continues
 		// to check the original root health routes after this hook.
-		routes := []string{
-			"/", "/ui", "/ui/", "/assets", "/assets/", "/assets/app.js", "/favicon.ico",
-			"/api/logs/export?minutes=7", "/api/logs/stream", "/api/codex/events/stream",
-			basePath + "-other/ui",
-		}
-		routes = append(routes, adminUIPrefixJSONRoutes...)
-		for _, route := range routes {
-			response, _ := getAdminUIPrefix(t, client, backend+route)
-			require.Equalf(t, http.StatusNotFound, response.StatusCode, "unmounted route %s", route)
-		}
+		assertAdminUIAbsent(t, client, backend)
+		response, _ := getAdminUIPrefix(t, client, backend+basePath+"-other/ui")
+		require.Equal(t, http.StatusNotFound, response.StatusCode)
+	}
+}
+
+func assertAdminUIAbsent(t *testing.T, client *http.Client, root string) {
+	t.Helper()
+	routes := []string{
+		"/", "/ui", "/ui/", "/assets", "/assets/", "/assets/app.js", "/favicon.ico",
+		"/api/logs/export?minutes=7", "/api/logs/stream", "/api/codex/events/stream",
+	}
+	for _, route := range append(routes, adminUIPrefixJSONRoutes...) {
+		response, _ := getAdminUIPrefix(t, client, root+route)
+		require.Equalf(t, http.StatusNotFound, response.StatusCode, "unmounted route %s", root+route)
 	}
 }
 
