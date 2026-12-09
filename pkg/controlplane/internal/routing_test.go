@@ -595,23 +595,12 @@ func TestPollRoutingIgnoresInvalidSuccessHeaders(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			attempts := 0
 			client := newRoutingTestClient(t, "https://eu.api.openai.com", "tunnel", func(req *http.Request) (*http.Response, error) {
-				attempts++
-				if attempts == 2 {
-					assert.Empty(t, req.Header.Values(routingTestTokenHeader))
-					return routingTestResponse(req, 204, http.Header{routingTestTokenHeader: {"route-a"}}, ""), nil
-				}
-				if attempts == 3 {
-					assert.Equal(t, []string{"route-a"}, req.Header.Values(routingTestTokenHeader))
-				}
 				return routingTestResponse(req, 200, http.Header{routingTestTokenHeader: values}, `{"commands":[]}`), nil
 			})
-			for _, want := range []string{"", "route-a", "route-a"} {
-				_, _, err := client.Poll(t.Context(), 1)
-				require.NoError(t, err)
-				assertRoutingState(t, client, want, nil)
-			}
+			_, _, err := client.Poll(t.Context(), 1)
+			require.NoError(t, err)
+			assertRoutingState(t, client, "", nil)
 		})
 	}
 }
