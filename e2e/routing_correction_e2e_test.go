@@ -119,6 +119,48 @@ func TestRoutingCorrectionRealClientSequences(t *testing.T) {
 	}
 }
 
+func TestPollShardTokenReuse(t *testing.T) {
+	t.Parallel()
+	const placement = "opaque.placement/+=="
+	for _, status := range []int{http.StatusOK, http.StatusNoContent} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			t.Parallel()
+			var firstPoll sync.Once
+			h := runSimpleToolScenarioWithHarnessOptions(t, nil, []mocktunnelservice.Option{
+				mocktunnelservice.WithSessionHeaderPropagation(),
+				mocktunnelservice.WithInitializationPhaseCommands(),
+				mocktunnelservice.WithPollHandler(func(w http.ResponseWriter, _ *http.Request) bool {
+					handled := false
+					firstPoll.Do(func() {
+						w.Header().Set(wiretypes.ShardTokenHeader, placement)
+						if status == http.StatusNoContent {
+							w.WriteHeader(status)
+							handled = true
+						}
+						// For 200, let the mock deliver the first queued command.
+					})
+					return handled
+				}),
+			})
+
+			polls := 0
+			for _, req := range h.ControlPlane.ReceivedHTTPRequests() {
+				if !strings.HasSuffix(req.Path, "/poll") {
+					continue
+				}
+				tokens := req.Headers.Values(wiretypes.ShardTokenHeader)
+				if polls == 0 {
+					require.Empty(t, tokens)
+				} else {
+					require.Equal(t, []string{placement}, tokens, "poll %d", polls+1)
+				}
+				polls++
+			}
+			require.GreaterOrEqual(t, polls, 3, "exercise reuse across multiple polls")
+		})
+	}
+}
+
 func TestRoutingCorrectionPreservesInFlightCommandToken(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
@@ -135,7 +177,9 @@ func TestRoutingCorrectionPreservesInFlightCommandToken(t *testing.T) {
 			mocktunnelservice.WithPollHandler(func(w http.ResponseWriter, r *http.Request) bool {
 				switch r.Header.Get(wiretypes.ShardTokenHeader) {
 				case "":
-					return writeFakeRoutingCorrection(w, r, "placement-a", 42)
+					w.Header().Set(wiretypes.ShardTokenHeader, "placement-a")
+					w.WriteHeader(http.StatusNoContent)
+					return true
 				case "placement-a":
 					select {
 					case <-toolStarted:

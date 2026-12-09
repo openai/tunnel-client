@@ -9,14 +9,29 @@ routing and services that do not implement corrections keep working unchanged.
 
 Every supporting client advertises `wrong-cluster-v1` in the common
 [`X-Tunnel-Client-Capabilities` header](protocol.md#tunnel-client-capabilities)
-on all control-plane requests. A poll includes:
+on all control-plane requests. The first poll is tokenless. A successful poll
+can supply the current placement so the next poll can skip routing discovery.
+This example omits authentication and unrelated headers.
 
 ```http
 GET /v1/tunnels/<tunnel_id>/poll?limit=25&timeout_ms=30000
 X-Tunnel-Client-Capabilities: wrong-cluster-v1
+
+HTTP/1.1 204 No Content
+X-Tunnel-Shard-Token: placement-a
+
+GET /v1/tunnels/<tunnel_id>/poll?limit=25&timeout_ms=30000
+X-Tunnel-Client-Capabilities: wrong-cluster-v1
+X-Tunnel-Shard-Token: placement-a
 ```
 
-The first poll is tokenless. A service may return the following **only** when it
+On a tokenless poll, learn the optional header from a `204` or a successfully
+decoded `200`, including `{"commands":[]}`. Apply the same single-value and
+byte rules as for corrections below. Missing, repeated or malformed headers
+leave the poll successful and the route unchanged. Never learn placement from
+a command's `shard_token`.
+
+If placement changes, a service may return the following **only** when it
 has independently enabled corrections and the current request's parsed
 capability set contains `wrong-cluster-v1`. Comma-separated values and repeated
 field lines combine into a set; duplicate names and other valid unknown names
@@ -35,9 +50,9 @@ Retry-After: 1
 ```
 
 The next poll uses the exact same configured endpoint, tunnel and credentials,
-with `X-Tunnel-Shard-Token: opaque-placement-token`. A `200` response (including
-`{"commands":[]}`) or `204` retains this token. A successful response never learns
-a polling token from response headers or command payloads.
+with `X-Tunnel-Shard-Token: opaque-placement-token`. Once a polling token is
+active, successes retain it even if a different header arrives. A success
+carries no policy revision and cannot supersede an active route.
 
 Validation rules:
 
@@ -46,8 +61,8 @@ Validation rules:
 - The replacement header is required exactly once. Its value is 1–4096 bytes of
   visible ASCII (`0x21`–`0x7e`) excluding comma. Whitespace, control characters,
   non-ASCII, comma-coalesced headers and empty/oversized tokens are rejected.
-  These rules apply only to replacement polling tokens, not legacy command
-  tokens.
+  These rules cover both bootstrap and correction headers. Legacy command
+  tokens keep their existing semantics.
 - `error.policy_revision` is required: a JSON integer from 0 through
   9007199254740991 inclusive. Strings, null, negatives, fractional or exponent
   notation, and overflow are invalid. Revisions form a monotonically increasing
@@ -73,7 +88,9 @@ logging is enabled, because both requests and responses can carry routing tokens
 State belongs to one client instance, whose tunnel ID and endpoint are immutable.
 It is never global, persisted, or shared between instances. A restarted client or
 new tunnel starts tokenless. The revision watermark and its accepted token stay
-in memory even when recovery temporarily clears the outbound token.
+in memory even when recovery temporarily clears the outbound token. A successful
+tokenless poll can then learn a new outbound token without changing the
+watermark or the token used for equal-revision comparisons.
 
 Each poll makes **one** HTTP attempt under the existing poll deadline. Corrections
 return through the ordinary poller's failure path, so every retry waits using
@@ -130,9 +147,10 @@ notifications from an older command completing after reassignment.
 
 ## Release and activation order
 
-Release supporting clients first. They advertise support but require no new
-server behavior; older services ignore the new headers. Upgrade/restart begins
-with a tokenless poll, with no saved routing state to migrate.
+Older services can omit success headers indefinitely. Older clients may
+advertise `wrong-cluster-v1` yet ignore headers on successful polls. Services
+must keep accepting tokenless polls and cannot assume reuse from this
+capability. Upgrade or restart begins with a tokenless poll.
 
 The client capability header is shared by optional client features. This release
 adds `wrong-cluster-v1` as its first capability; it does not alter

@@ -924,7 +924,7 @@ func (c *TunnelServiceClient) Poll(ctx context.Context, limit int) ([]controlpla
 				err,
 			)
 		}
-		c.routing.complete(attempt, nil, false, !errors.Is(ctx.Err(), context.Canceled))
+		c.routing.complete(attempt, nil, nil, !errors.Is(ctx.Err(), context.Canceled))
 		return nil, "", &pollingTransportError{cause: err}
 	}
 	receivedAt, recorded := receipt.value()
@@ -943,18 +943,18 @@ func (c *TunnelServiceClient) Poll(ctx context.Context, limit int) ([]controlpla
 
 	switch resp.StatusCode {
 	case http.StatusNoContent:
-		c.routing.complete(attempt, nil, true, false)
+		c.routing.complete(attempt, nil, resp, false)
 		return nil, tunnelServiceRequestID, nil
 	case http.StatusOK:
 		cmds, err := c.decodeCommands(ctx, resp.Body, limit, receivedAt)
 		if err == nil {
-			c.routing.complete(attempt, nil, true, false)
+			c.routing.complete(attempt, nil, resp, false)
 		} else if !errors.Is(ctx.Err(), context.Canceled) {
 			// An unreachable route may fail while reading the body, after headers
 			// have arrived. Malformed JSON alone does not evict a reachable route.
 			var networkErr net.Error
 			failed := errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.As(err, &networkErr)
-			c.routing.complete(attempt, nil, false, failed)
+			c.routing.complete(attempt, nil, nil, failed)
 		}
 		return cmds, tunnelServiceRequestID, err
 	default:
@@ -962,7 +962,7 @@ func (c *TunnelServiceClient) Poll(ctx context.Context, limit int) ([]controlpla
 		if errors.Is(ctx.Err(), context.Canceled) {
 			return nil, tunnelServiceRequestID, ctx.Err()
 		}
-		c.routing.complete(attempt, correction, false, failedBody || resp.StatusCode == http.StatusRequestTimeout || resp.StatusCode >= 500 && resp.StatusCode <= 599)
+		c.routing.complete(attempt, correction, nil, failedBody || resp.StatusCode == http.StatusRequestTimeout || resp.StatusCode >= 500 && resp.StatusCode <= 599)
 		return nil, tunnelServiceRequestID, statusErr
 	}
 }

@@ -50,8 +50,8 @@ func (s *pollRoutingState) snapshot() routingAttempt {
 	return routingAttempt{generation: s.generation, token: s.token}
 }
 
-func (s *pollRoutingState) complete(attempt routingAttempt, correction *wiretypes.RoutingCorrection, available, failedDestination bool) {
-	if correction == nil && !available && !failedDestination {
+func (s *pollRoutingState) complete(attempt routingAttempt, correction *wiretypes.RoutingCorrection, success *http.Response, failedDestination bool) {
+	if correction == nil && success == nil && !failedDestination {
 		return
 	}
 	s.mu.Lock()
@@ -61,8 +61,13 @@ func (s *pollRoutingState) complete(attempt routingAttempt, correction *wiretype
 	}
 	s.generation++
 	switch {
-	case available:
+	case success != nil:
 		s.failures, s.corrections = 0, 0
+		// Success carries no revision. Only bootstrap an empty route, keeping
+		// the last correction's revision and accepted token even after recovery.
+		if s.token == "" {
+			s.token = wiretypes.PollRoutingToken(success.Header)
+		}
 	case correction != nil:
 		s.failures = 0
 		s.corrections++

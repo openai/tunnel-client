@@ -343,6 +343,17 @@ client must not assume the requested duration is exact.
 `limit` controls only the requested poll batch size. It is not an execution
 concurrency limit; each client chooses its own bounded concurrency.
 
+Start polling without `X-Tunnel-Shard-Token`. On a tokenless poll, a `204` or
+successfully decoded `200` may supply this header for the tunnel's current
+placement. Keep the opaque value in memory and send it unchanged on subsequent
+polls to the same endpoint. Ignore absent or invalid headers. Services that
+omit the header can continue to serve tokenless polls.
+
+Only a validated `409 wrong_cluster` correction can replace an active polling
+token. Retry after backoff. Repeated corrections or destination failures can
+trigger tokenless bootstrap again. See [poll routing](routing-correction.md)
+for the wire exchange, validation rules and recovery limits.
+
 A `204 No Content` response means the poll completed without commands. Issue
 another poll. When a poll response arrives, record the local receipt time as
 soon as the response headers are available and before decoding the body. Use
@@ -378,7 +389,7 @@ Common command fields:
 | Field | Meaning |
 | --- | --- |
 | `request_id` | Opaque correlation ID. Echo it as `request_id` in the response body. |
-| `shard_token` | Opaque routing token. Echo it only in `X-Tunnel-Shard-Token` when posting the response. |
+| `shard_token` | Identifies the command's original owner. Echo this opaque value in `X-Tunnel-Shard-Token` on every response and notification, even if polling placement changes. Never use it to route polls. |
 | `command_type` | Discriminator for the command shape. |
 | `channel` | Logical MCP channel; defaults to `main` when absent. Echo it in the response body. |
 | `created_at` | RFC 3339 enqueue timestamp. |
@@ -790,12 +801,16 @@ process(command, deadline):
 
 loop:
   poll = GET /v1/tunnels/{tunnel_id}/poll?limit=25&timeout_ms=15000
+    header X-Tunnel-Shard-Token = polling_token if present
   poll_received_at = monotonic_now()  # immediately when response headers arrive
 
-  if poll.status == 204:
+  if poll.status == 204 or (poll.status == 200 and decode_succeeded(poll)):
+    if polling_token is absent:
+      polling_token = valid_polling_token_or_absent(poll.headers)
+  else:
+    handle_control_plane_error(poll)  # includes correction, recovery and backoff
     continue
-  if poll.status != 200:
-    handle_control_plane_error(poll)
+  if poll.status == 204:
     continue
 
   for command in poll.body.commands:

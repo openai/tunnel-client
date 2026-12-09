@@ -546,23 +546,119 @@ func TestPollRoutingErrorsNeverExposeCorrectionPayloads(t *testing.T) {
 	}
 }
 
-func TestPollRoutingSuccessCannotLearnTokens(t *testing.T) {
+func TestPollRoutingLearnsPlacementFromSuccess(t *testing.T) {
 	t.Parallel()
 	attempts := 0
 	client := newRoutingTestClient(t, "https://eu.api.openai.com", "tunnel", func(req *http.Request) (*http.Response, error) {
 		attempts++
-		assert.Empty(t, req.Header.Values(routingTestTokenHeader))
-		return routingTestResponse(req, 200, http.Header{routingTestTokenHeader: {"not-a-correction"}},
-			`{"commands":[{"command_type":"jsonrpc","request_id":"old-command","shard_token":"legacy-command-token","jsonrpc":{"jsonrpc":"2.0","id":1,"method":"tools/list"}}]}`), nil
+		switch attempts {
+		case 1:
+			assert.Empty(t, req.Header.Values(routingTestTokenHeader))
+			return routingTestResponse(req, 200, http.Header{routingTestTokenHeader: {"opaque.v1/+=="}},
+				`{"commands":[{"command_type":"jsonrpc","request_id":"old-command","shard_token":"legacy-command-token","jsonrpc":{"jsonrpc":"2.0","id":1,"method":"tools/list"}}]}`), nil
+		case 2:
+			assert.Equal(t, []string{"opaque.v1/+=="}, req.Header.Values(routingTestTokenHeader))
+			return routingTestCorrection(req, "route-b", 42), nil
+		default:
+			assert.Equal(t, []string{"route-b"}, req.Header.Values(routingTestTokenHeader))
+			return routingTestResponse(req, 204, http.Header{routingTestTokenHeader: {"unversioned"}}, ""), nil
+		}
 	})
-	for range 2 {
-		commands, _, err := client.Poll(context.Background(), 1)
-		require.NoError(t, err)
-		require.Len(t, commands, 1)
-		assert.Equal(t, "legacy-command-token", commands[0].ShardToken())
-		assertRoutingState(t, client, "", nil)
+	commands, _, err := client.Poll(t.Context(), 1)
+	require.NoError(t, err)
+	require.Len(t, commands, 1)
+	assert.Equal(t, "legacy-command-token", commands[0].ShardToken())
+	assertRoutingState(t, client, "opaque.v1/+==", nil)
+	_, _, err = client.Poll(t.Context(), 1)
+	require.Error(t, err)
+	_, _, err = client.Poll(t.Context(), 1)
+	require.NoError(t, err)
+	assertRoutingState(t, client, "route-b", new(uint64(42)))
+	assert.Equal(t, 3, attempts)
+}
+
+func TestPollRoutingDecodeFailureDoesNotLearnToken(t *testing.T) {
+	t.Parallel()
+	client := newRoutingTestClient(t, "https://eu.api.openai.com", "tunnel", func(req *http.Request) (*http.Response, error) {
+		return routingTestResponse(req, 200, http.Header{routingTestTokenHeader: {"route-a"}}, `{"commands":`), nil
+	})
+	_, _, err := client.Poll(t.Context(), 1)
+	require.Error(t, err)
+	assertRoutingState(t, client, "", nil)
+}
+
+func TestPollRoutingIgnoresInvalidSuccessHeaders(t *testing.T) {
+	t.Parallel()
+	for name, values := range map[string][]string{
+		"missing": nil, "empty": {""}, "space": {"a b"}, "comma": {"a,b"},
+		"duplicate": {"a", "a"}, "oversized": {strings.Repeat("x", 4097)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			attempts := 0
+			client := newRoutingTestClient(t, "https://eu.api.openai.com", "tunnel", func(req *http.Request) (*http.Response, error) {
+				attempts++
+				if attempts == 2 {
+					assert.Empty(t, req.Header.Values(routingTestTokenHeader))
+					return routingTestResponse(req, 204, http.Header{routingTestTokenHeader: {"route-a"}}, ""), nil
+				}
+				if attempts == 3 {
+					assert.Equal(t, []string{"route-a"}, req.Header.Values(routingTestTokenHeader))
+				}
+				return routingTestResponse(req, 200, http.Header{routingTestTokenHeader: values}, `{"commands":[]}`), nil
+			})
+			for _, want := range []string{"", "route-a", "route-a"} {
+				_, _, err := client.Poll(t.Context(), 1)
+				require.NoError(t, err)
+				assertRoutingState(t, client, want, nil)
+			}
+		})
 	}
-	assert.Equal(t, 2, attempts)
+}
+
+func TestPollRoutingBootstrapPreservesCorrectionWatermark(t *testing.T) {
+	t.Parallel()
+	entered, release := make(chan struct{}), make(chan struct{})
+	var attempts atomic.Int32
+	client := newRoutingTestClient(t, "https://eu.api.openai.com", "tunnel", func(req *http.Request) (*http.Response, error) {
+		switch attempts.Add(1) {
+		case 1:
+			close(entered)
+			<-release
+			return routingTestResponse(req, 204, http.Header{routingTestTokenHeader: {"late"}}, ""), nil
+		case 2:
+			return routingTestCorrection(req, "original", 42), nil
+		case 3:
+			return routingTestCorrection(req, "conflict", 42), nil
+		case 4:
+			assert.Empty(t, req.Header.Values(routingTestTokenHeader))
+			return routingTestResponse(req, 204, http.Header{routingTestTokenHeader: {"bootstrap"}}, ""), nil
+		case 5:
+			assert.Equal(t, "bootstrap", req.Header.Get(routingTestTokenHeader))
+			return routingTestCorrection(req, "stale", 41), nil
+		default:
+			return routingTestCorrection(req, "original", 42), nil
+		}
+	})
+	done := make(chan error, 1)
+	go func() { _, _, err := client.Poll(t.Context(), 1); done <- err }()
+	<-entered
+	for range 2 {
+		_, _, err := client.Poll(t.Context(), 1)
+		assert.Error(t, err)
+	}
+	close(release)
+	require.NoError(t, <-done)
+	assertRoutingState(t, client, "", new(uint64(42)))
+	_, _, err := client.Poll(t.Context(), 1)
+	require.NoError(t, err)
+	assertRoutingState(t, client, "bootstrap", new(uint64(42)))
+	_, _, err = client.Poll(t.Context(), 1)
+	require.Error(t, err)
+	assertRoutingState(t, client, "bootstrap", new(uint64(42)))
+	_, _, err = client.Poll(t.Context(), 1)
+	require.Error(t, err)
+	assertRoutingState(t, client, "original", new(uint64(42)))
 }
 
 func TestRoutingCorrectionsDoNotRetryOrChangeNonPollRequests(t *testing.T) {

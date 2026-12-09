@@ -25,6 +25,16 @@ type RoutingCorrection struct {
 
 var errInvalidRoutingCorrection = errors.New("invalid polling routing correction")
 
+// PollRoutingToken returns the single valid placement token, or an empty
+// string if the header is absent or malformed.
+func PollRoutingToken(header http.Header) string {
+	values := header.Values(ShardTokenHeader)
+	if len(values) != 1 || !validRoutingToken(values[0]) {
+		return ""
+	}
+	return values[0]
+}
+
 // ParseRoutingCorrection validates a 409 response's metadata. A different error
 // code returns nil; callers must separately require HTTP 409. Unknown metadata
 // is ignored. Errors deliberately contain no response data.
@@ -44,11 +54,10 @@ func ParseRoutingCorrection(header http.Header, body []byte) (*RoutingCorrection
 	if err := json.Unmarshal(metadata["code"], &code); err != nil || code != WrongClusterCode {
 		return nil, nil
 	}
-	values := header.Values(ShardTokenHeader)
-	if len(values) != 1 || !validRoutingToken(values[0]) {
+	token := PollRoutingToken(header)
+	if token == "" {
 		return nil, errInvalidRoutingCorrection
 	}
-	token := values[0]
 	if raw, present := metadata["shard_token"]; present {
 		var bodyToken string
 		if err := json.Unmarshal(raw, &bodyToken); err != nil || bodyToken != token {
