@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1.7
 
 # Pinned multi-platform manifest digests keep runtime image inputs stable.
-ARG BASE_BUILDER_IMAGE=golang:1.27.4-alpine@sha256:0a5f7fe796599ff487605987432e7619ae45beeb2fba4c2ce0b907879932aebf
+ARG BASE_BUILDER_IMAGE=golang:1.27.5-alpine@sha256:0b07b382df676c9676f48b3a675e0bf1b7fdd9b99d359351f2358fe9244d6eeb
 ARG BASE_IMAGE=alpine:3.22@sha256:14358309a308569c32bdc37e2e0e9694be33a9d99e68afb0f5ff33cc1f695dce
 ARG GIT_SHA=dev
 ARG GO_VERSION=unknown

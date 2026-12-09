@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "syftVersion": "1.46.0",
-  "goVersion": "go1.27.4",
+  "goVersion": "go1.27.5",
   "environment": {
     "LC_ALL": "C",
     "TZ": "UTC",
@@ -33,13 +33,13 @@
   "baselineScope": "canonical six-platform staged payload union",
   "documents": {
     "tunnel-client.spdx.json": {
-      "sha256": "8f7574fe06b76a99ae338510a4e251d0c5fc8265b8bd5f373da09dd380d4f545"
+      "sha256": "c2303ad4159a9af3c94d3a6d6f991b7ae41abe610ec449239713cfa4b5301b92"
     },
     "tunnel-client-runtime.spdx.json": {
-      "sha256": "ac5dde80d978edd37972c76baf5d045881e74bf9808bd0bd06e3ec4d14792284"
+      "sha256": "d8d5ada12bcfe9ec742050f36088b162238179cb150377de4585d38134160ba7"
     },
     "tunnel-client-runtime-cloudflared.spdx.json": {
-      "sha256": "bbdf79f42c4fad91f19ef56e9bf8e5a01dc48a5c3f8dc5c23cf1f7119f296d36"
+      "sha256": "3d07cfebe7035b9f93e70469c89b2acbcf428e255bfe6d26b81ea67a5dd5af31"
     }
   }
 }
