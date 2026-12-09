@@ -297,19 +297,14 @@ func TestOpenAPIPollRoutingCorrectionContract(t *testing.T) {
 			t.Fatalf("poll %s must advertise an optional hint accepted on the next poll", status)
 		}
 	}
-	const signedHint = "tr1 a-b.c_d.E0"
-	requireValidAgainstSchema(t, spec, pollSchema, signedHint, "signed poll hint")
-	for _, bad := range []string{"a b", "a,b", "tr1 a..c", "tr1 a.b.c=", "tr1 a.b.c.d", strings.Repeat("x", 4097)} {
-		if err := validateAgainstSchema(spec, pollSchema, bad, "$"); err == nil {
-			t.Fatalf("invalid poll hint accepted by schema: %q", bad)
-		}
-	}
 	tokenSchema := mustMap(t, replacement["schema"], "correction.token.schema")
-	for _, token := range []string{"opaque-placement-token", strings.Repeat("x", 4096)} {
-		requireValidAgainstSchema(t, spec, tokenSchema, token, "valid replacement header")
-		requireValidAgainstSchema(t, spec, pollSchema, token, "valid poll echo")
+	if !reflect.DeepEqual(pollSchema, tokenSchema) {
+		t.Fatal("poll requests, hints and corrections must share the same token schema")
 	}
-	for _, token := range []any{nil, "", signedHint, "a,b", "a b", "a\tb", "a\nb", "é", strings.Repeat("x", 4097)} {
+	for _, token := range []string{"opaque-placement-token", "a-b.c_d.E0", strings.Repeat("x", 4096)} {
+		requireValidAgainstSchema(t, spec, pollSchema, token, "valid poll token")
+	}
+	for _, token := range []any{nil, "", "prefix a-b.c_d.E0", "a,b", "a b", "a\tb", "a\nb", "é", strings.Repeat("x", 4097)} {
 		if err := validateAgainstSchema(spec, tokenSchema, token, "$"); err == nil {
 			t.Fatalf("invalid replacement header accepted by schema: %v", token)
 		}

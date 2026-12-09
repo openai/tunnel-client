@@ -902,7 +902,7 @@
               "type": "string",
               "minLength": 1,
               "maxLength": 4096,
-              "pattern": "^[\\x21-\\x2b\\x2d-\\x7e]+$|^tr1 [A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+$"
+              "pattern": "^[\\x21-\\x2b\\x2d-\\x7e]+$"
             }
           },
           {
@@ -973,12 +973,12 @@
             "headers": {
               "X-Tunnel-Shard-Token": {
                 "required": false,
-                "description": "Optional opaque hint for subsequent polls on this tunnel and endpoint. Only clients that support successful-poll hints should retain it. Use the original per-command shard_token for responses and notifications.",
+                "description": "Optional opaque hint for subsequent polls on this tunnel and endpoint. Echo the value unchanged, with no prefix or whitespace. Use the original per-command shard_token for responses and notifications.",
                 "schema": {
                   "type": "string",
                   "minLength": 1,
                   "maxLength": 4096,
-                  "pattern": "^[\\x21-\\x2b\\x2d-\\x7e]+$|^tr1 [A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+$"
+                  "pattern": "^[\\x21-\\x2b\\x2d-\\x7e]+$"
                 }
               },
               "Tunnel-Supported-Protocol-Versions": {
@@ -1009,12 +1009,12 @@
             "headers": {
               "X-Tunnel-Shard-Token": {
                 "required": false,
-                "description": "Optional opaque hint for subsequent polls on this tunnel and endpoint. Only clients that support successful-poll hints should retain it. Use the original per-command shard_token for responses and notifications.",
+                "description": "Optional opaque hint for subsequent polls on this tunnel and endpoint. Echo the value unchanged, with no prefix or whitespace. Use the original per-command shard_token for responses and notifications.",
                 "schema": {
                   "type": "string",
                   "minLength": 1,
                   "maxLength": 4096,
-                  "pattern": "^[\\x21-\\x2b\\x2d-\\x7e]+$|^tr1 [A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+$"
+                  "pattern": "^[\\x21-\\x2b\\x2d-\\x7e]+$"
                 }
               },
               "Tunnel-Supported-Protocol-Versions": {
