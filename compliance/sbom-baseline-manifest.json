@@ -33,13 +33,13 @@
   "baselineScope": "canonical six-platform staged payload union",
   "documents": {
     "tunnel-client.spdx.json": {
-      "sha256": "c2303ad4159a9af3c94d3a6d6f991b7ae41abe610ec449239713cfa4b5301b92"
+      "sha256": "649963e1bf93b277fc6bda1d986d3649e68613b4ab8a4332a193ede8ed750f81"
     },
     "tunnel-client-runtime.spdx.json": {
-      "sha256": "d8d5ada12bcfe9ec742050f36088b162238179cb150377de4585d38134160ba7"
+      "sha256": "7b9a9120a092ea1f167b06bcce69233c790e1f0bc0daa6efea7933eea766c650"
     },
     "tunnel-client-runtime-cloudflared.spdx.json": {
-      "sha256": "3d07cfebe7035b9f93e70469c89b2acbcf428e255bfe6d26b81ea67a5dd5af31"
+      "sha256": "8c803c3904b6cf47b467686c92c2d64af617e802ff03b15f149c265515924172"
     }
   }
 }

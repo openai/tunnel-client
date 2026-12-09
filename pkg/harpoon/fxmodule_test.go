@@ -41,6 +41,14 @@ func TestBuildHarpoonHTTPEndpointSupportsHealthTransports(t *testing.T) {
 		require.Equal(t, http.StatusNoContent, resp.StatusCode)
 	})
 
+	t.Run("Wildcard", func(t *testing.T) {
+		t.Parallel()
+		for _, addr := range []string{"0.0.0.0:8080", "[::]:8080"} {
+			require.Equal(t, "http://localhost:8080/harpoon/mcp",
+				buildHarpoonHTTPEndpoint(nil, fakeHealthService{addr: addr}, time.Second))
+		}
+	})
+
 	t.Run("UnixSocket", func(t *testing.T) {
 		t.Parallel()
 

@@ -340,24 +340,13 @@ func buildHealthURL(cfg *runtimeconfig.HealthConfig, addr net.Addr) (string, err
 	if cfg != nil {
 		listenAddr = cfg.ListenAddr
 	}
-	host := preferredHealthHost(listenAddr, tcpAddr)
+	configuredHost, _, _ := net.SplitHostPort(listenAddr)
+	var boundHost string
+	if tcpAddr.IP != nil {
+		boundHost = tcpAddr.IP.String()
+	}
+	host := healthurl.TCPHost(configuredHost, boundHost)
 	return "http://" + net.JoinHostPort(host, strconv.Itoa(tcpAddr.Port)), nil
-}
-
-func preferredHealthHost(listenAddr string, addr *net.TCPAddr) string {
-	host, _, err := net.SplitHostPort(listenAddr)
-	if err == nil && host != "" && !isUnspecifiedHost(host) {
-		return host
-	}
-	if addr != nil && addr.IP != nil && !addr.IP.IsUnspecified() {
-		return addr.IP.String()
-	}
-	return "localhost"
-}
-
-func isUnspecifiedHost(host string) bool {
-	ip := net.ParseIP(host)
-	return ip != nil && ip.IsUnspecified()
 }
 
 func isReady(oauthState *oauth.DiscoveryState, probeState *mcpclient.ProbeState, gates []ReadinessGate) bool {

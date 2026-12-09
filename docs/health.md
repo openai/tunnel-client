@@ -20,10 +20,12 @@ evidence at their timestamps, not a continuous reachability guarantee.
 | `GET /health/{component}` | One registered component's details. |
 
 The new `/health` family is accessible only over loopback TCP or the configured
-Unix socket, even when the listener binds all interfaces. `--allow-remote-ui`
-does not widen its access. Existing probes retain their access rules. The
-detail setting chooses representation; it does not disable collection or grant
-access. Keep container and Kubernetes probes on `/healthz` and `/readyz`.
+Unix socket, even when the listener binds all interfaces. TCP requests must
+use `localhost` or a loopback IP as the HTTP host. Neither `--allow-remote-ui`
+nor `--admin-ui.public-origin` widens access to these routes. Existing probes
+retain their access rules. The detail setting controls the response format
+without disabling collection or granting access. Keep container and Kubernetes
+probes on `/healthz` and `/readyz`.
 Requests from other peers return HTTP 403 with a plain-text denial before
 method or query validation.
 

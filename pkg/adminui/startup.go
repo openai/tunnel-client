@@ -162,14 +162,7 @@ func buildAdminBaseURL(cfg *config.HealthConfig, boundAddr string) string {
 		}
 	}
 
-	chosenHost := configuredHost
-	if chosenHost == "" || isUnspecifiedHost(chosenHost) {
-		chosenHost = host
-	}
-	if chosenHost == "" || isUnspecifiedHost(chosenHost) {
-		chosenHost = "localhost"
-	}
-
+	chosenHost := healthurl.TCPHost(configuredHost, host)
 	return "http://" + net.JoinHostPort(chosenHost, port)
 }
 
@@ -255,11 +248,6 @@ func startupFirstFailingDependency(cfg *config.Config, probeState *mcpclient.Pro
 		}
 	}
 	return ""
-}
-
-func isUnspecifiedHost(host string) bool {
-	ip := net.ParseIP(host)
-	return ip != nil && ip.IsUnspecified()
 }
 
 func openBrowser(url string) error {

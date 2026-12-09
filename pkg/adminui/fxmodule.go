@@ -126,23 +126,21 @@ func registerRoutes(p routeParams) error {
 		},
 	})
 
-	const accessMessage = "admin UI is restricted to loopback; set --allow-remote-ui to override"
 	uiMux := http.NewServeMux()
-	gmux := httpguard.NewGuardedMux(uiMux, allowRemote, accessMessage)
 
-	gmux.HandleFunc("/", handleIndex)
-	gmux.HandleFunc("/assets", relativeRedirect("assets/"))
-	gmux.Handle("/assets/", handleAssets())
-	gmux.HandleFunc("/api/status", func(w http.ResponseWriter, r *http.Request) {
+	uiMux.HandleFunc("/", handleIndex)
+	uiMux.HandleFunc("/assets", relativeRedirect("assets/"))
+	uiMux.Handle("/assets/", handleAssets())
+	uiMux.HandleFunc("/api/status", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, buildStatus(p))
 	})
-	gmux.HandleFunc("/api/system", handleSystem(p))
-	gmux.HandleFunc("/api/oauth", func(w http.ResponseWriter, r *http.Request) {
+	uiMux.HandleFunc("/api/system", handleSystem(p))
+	uiMux.HandleFunc("/api/oauth", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, buildOAuthStatus(p))
 	})
-	gmux.HandleFunc("/api/logs", handleLogsJSON(p.Buffer))
-	gmux.HandleFunc("/api/log-level", handleLogLevel(p.LevelControl, p.Logger))
-	gmux.HandleFunc("/api/logs/export", handleLogsExport(
+	uiMux.HandleFunc("/api/logs", handleLogsJSON(p.Buffer))
+	uiMux.Handle("/api/log-level", adminSameOriginUnsafe(handleLogLevel(p.LevelControl, p.Logger), publicOrigin))
+	uiMux.HandleFunc("/api/logs/export", handleLogsExport(
 		p.Buffer,
 		p.Runtime,
 		NewMetricsSnapshotProvider(p.MetricExporter),
@@ -159,22 +157,22 @@ func registerRoutes(p routeParams) error {
 			}
 		},
 	))
-	gmux.HandleFunc("/api/logs/stream", handleLogsStream(p.Buffer, streamCtx))
-	gmux.HandleFunc("/api/harpoon/status", handleHarpoonStatus(p.HarpoonReg, p.HarpoonConfig, p.ProxyHealth))
-	gmux.HandleFunc("/api/harpoon/targets", handleHarpoonTargets(p.HarpoonReg))
-	gmux.HandleFunc("/api/harpoon/calls", handleHarpoonCalls(p.HarpoonBuffer, p.HarpoonConfig))
-	gmux.HandleFunc("/api/codex/status", handleCodexStatus(p))
-	gmux.HandleFunc("/api/codex/events", handleCodexEvents(p))
-	gmux.HandleFunc("/api/codex/events/stream", handleCodexEventsStream(p, streamCtx))
-	gmux.Handle("/api/codex/login/device", adminSameOriginUnsafe(handleCodexLoginDevice(p), publicOrigin))
-	gmux.Handle("/api/codex/login/cancel", adminSameOriginUnsafe(handleCodexLoginCancel(p), publicOrigin))
-	gmux.Handle("/api/codex/thread/start", adminSameOriginUnsafe(handleCodexThreadStart(p), publicOrigin))
-	gmux.Handle("/api/codex/turn/start", adminSameOriginUnsafe(handleCodexTurnStart(p), publicOrigin))
-	gmux.HandleFunc("/favicon.ico", func(w http.ResponseWriter, r *http.Request) {
+	uiMux.HandleFunc("/api/logs/stream", handleLogsStream(p.Buffer, streamCtx))
+	uiMux.HandleFunc("/api/harpoon/status", handleHarpoonStatus(p.HarpoonReg, p.HarpoonConfig, p.ProxyHealth))
+	uiMux.HandleFunc("/api/harpoon/targets", handleHarpoonTargets(p.HarpoonReg))
+	uiMux.HandleFunc("/api/harpoon/calls", handleHarpoonCalls(p.HarpoonBuffer, p.HarpoonConfig))
+	uiMux.HandleFunc("/api/codex/status", handleCodexStatus(p))
+	uiMux.HandleFunc("/api/codex/events", handleCodexEvents(p))
+	uiMux.HandleFunc("/api/codex/events/stream", handleCodexEventsStream(p, streamCtx))
+	uiMux.Handle("/api/codex/login/device", adminSameOriginUnsafe(handleCodexLoginDevice(p), publicOrigin))
+	uiMux.Handle("/api/codex/login/cancel", adminSameOriginUnsafe(handleCodexLoginCancel(p), publicOrigin))
+	uiMux.Handle("/api/codex/thread/start", adminSameOriginUnsafe(handleCodexThreadStart(p), publicOrigin))
+	uiMux.Handle("/api/codex/turn/start", adminSameOriginUnsafe(handleCodexTurnStart(p), publicOrigin))
+	uiMux.HandleFunc("/favicon.ico", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	})
 
-	mountUI(p.AdminMux, uiMux, basePath, allowRemote, accessMessage)
+	mountUI(p.AdminMux, uiMux, basePath, allowRemote, publicOrigin)
 
 	// Record a single startup line in the in-memory buffer so the UI isn't empty.
 	if p.Logger != nil {
@@ -184,23 +182,24 @@ func registerRoutes(p routeParams) error {
 	return nil
 }
 
-func mountUI(adminMux, uiMux *http.ServeMux, basePath string, allowRemote bool, accessMessage string) {
+func mountUI(adminMux, uiMux *http.ServeMux, basePath string, allowRemote bool, publicOrigin *url.URL) {
+	// Guard the entire UI subtree, including aliases and the bare prefix redirect.
+	const accessMessage = "admin UI is restricted to loopback; set --allow-remote-ui to override"
+	outer := httpguard.NewGuardedMux(adminMux, allowRemote, accessMessage).WithPublicOrigin(publicOrigin)
 	if basePath == "" {
 		// The shared mux's more specific operational and Harpoon routes retain
 		// their existing handlers and access policies.
-		adminMux.Handle("/", uiMux)
+		outer.Handle("/", uiMux)
 		return
 	}
 
 	// Only the three operational endpoints used by the UI get aliases.
 	// Forwarding the whole shared mux would also expose unrelated routes.
-	gmux := httpguard.NewGuardedMux(uiMux, allowRemote, accessMessage)
 	for _, route := range []string{"/healthz", "/readyz", "/metrics"} {
-		gmux.Handle(route, adminMux)
+		uiMux.Handle(route, adminMux)
 	}
-	outer := httpguard.NewGuardedMux(adminMux, allowRemote, accessMessage)
 	outer.HandleFunc(basePath, relativeRedirect(path.Base(basePath)+"/"))
-	adminMux.Handle(basePath+"/", http.StripPrefix(basePath, uiMux))
+	outer.Handle(basePath+"/", http.StripPrefix(basePath, uiMux))
 }
 
 func adminSameOriginUnsafe(fn http.HandlerFunc, publicOrigin *url.URL) http.Handler {

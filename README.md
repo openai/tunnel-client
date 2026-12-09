@@ -162,6 +162,26 @@ set `Config.ControlPlaneExtraHeaders` in the SDK.
   [`examples/go-sdk-inmemory`](examples/go-sdk-inmemory)
 - **Roadmap / design notes**: [`docs/roadmap.md`](docs/roadmap.md)
 
+## Upgrading local health and Harpoon clients
+
+Before upgrading, check the URLs used for `/health`, `/health/*` and the
+optional `/harpoon/mcp` transport. A DNS alias that resolves to loopback will
+receive HTTP 403 if the request still carries that alias in its `Host` header.
+The UI settings `admin_ui.public_origin` and `--allow-remote-ui` do not apply
+to these routes.
+
+1. While the current version is running, switch local callers to the bound
+   loopback address or `localhost`. Keep the port and path. For example, use
+   `http://127.0.0.1:8080/health/mcp` with the default listener. Existing
+   Unix socket clients can keep their socket paths.
+2. If a trusted local proxy must retain the alias for its clients, validate
+   the incoming host and restrict access at the proxy. Set the upstream
+   `Host` to the loopback listener address and port.
+3. Verify component health and your normal Harpoon MCP connection before
+   upgrading, then repeat those checks on one upgraded instance before rolling
+   out to the rest. A successful `/healthz`, `/readyz` or `/metrics` probe
+   alone cannot confirm this migration because those probes accept other hosts.
+
 ## Install with Homebrew
 
 On macOS, Homebrew is the supported installation path. Directly downloaded
@@ -872,8 +892,10 @@ plugin installed by `tunnel-client codex plugin install`.
   a lightweight **admin UI** (`/ui`) for operational status.
 - The admin UI supports a generic reverse-proxy path prefix. Prefix-stripping
   proxies need no base-path setting; prefix-preserving proxies use
-  `--admin-ui.base-path`. An explicit `--admin-ui.public-origin` can allow the
-  browser's origin for guarded actions through a reverse proxy. See
+  `--admin-ui.base-path`. By default, loopback TCP requests must use
+  `localhost` or a loopback IP as the HTTP host. Before upgrading a local
+  proxy that preserves a public host, set `--admin-ui.public-origin` to the
+  exact browser origin. This also allows browser writes from that origin. See
   [reverse proxy paths](docs/configuration.md#reverse-proxy-paths) for mount
   URLs, security boundaries, and configuration examples.
 - Local `GET /health?details=true`, `GET /health/mcp`, and `GET /health/oauth`

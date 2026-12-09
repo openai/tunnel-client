@@ -16,6 +16,7 @@ import (
 	"go.uber.org/fx/fxtest"
 
 	"github.com/openai/tunnel-client/pkg/config"
+	tclog "github.com/openai/tunnel-client/pkg/log"
 )
 
 func TestRegisterRoutesProtectsCodexWritesFromCrossOriginPosts(t *testing.T) {
@@ -190,6 +191,18 @@ func TestAdminUIPublicOriginPreservesNetworkGate(t *testing.T) {
 					AllowRemote:  allowRemote,
 					PublicOrigin: &url.URL{Scheme: "https", Host: "admin.example"},
 				})
+				for host, want := range map[string]int{
+					"admin.example":    http.StatusOK,
+					"operator.example": http.StatusForbidden,
+				} {
+					req := httptest.NewRequest(http.MethodGet, "http://"+host+basePath+"/api/status", nil)
+					req.RemoteAddr = "127.0.0.1:1234"
+					resp := httptest.NewRecorder()
+					mux.ServeHTTP(resp, req)
+					if resp.Code != want {
+						t.Errorf("loopback Host %q status = %d, want %d", host, resp.Code, want)
+					}
+				}
 				for _, tc := range []struct {
 					name       string
 					remoteAddr string
@@ -222,6 +235,13 @@ func TestAdminUIPublicOriginPreservesNetworkGate(t *testing.T) {
 				if resp.Code != wantUI {
 					t.Errorf("remote UI status = %d, want %d", resp.Code, wantUI)
 				}
+				req := httptest.NewRequest(http.MethodGet, "http://operator.example"+basePath+"/api/status", nil)
+				req.RemoteAddr = "192.0.2.1:1234"
+				resp = httptest.NewRecorder()
+				mux.ServeHTTP(resp, req)
+				if resp.Code != wantUI {
+					t.Errorf("remote operator status = %d, want %d", resp.Code, wantUI)
+				}
 				resp = serveRoute(mux, http.MethodPost, basePath+"/api/codex/thread/start", "192.0.2.1:1234", headers)
 				if resp.Code != wantWrite {
 					t.Errorf("remote write status = %d, want %d", resp.Code, wantWrite)
@@ -238,6 +258,175 @@ func TestAdminUIPublicOriginPreservesNetworkGate(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// The guard belongs on the mount. Even a plain handler added to the private
+// mux must inherit the peer and Host checks before it can serve a response.
+func TestAdminUIMountGuardsNewHandlers(t *testing.T) {
+	t.Parallel()
+
+	for _, basePath := range []string{"", "/tools/tunnel"} {
+		t.Run("base="+basePath, func(t *testing.T) {
+			t.Parallel()
+			shared, ui := http.NewServeMux(), http.NewServeMux()
+			mountUI(shared, ui, basePath, false, nil)
+			called := false
+			ui.HandleFunc("/new", func(w http.ResponseWriter, _ *http.Request) {
+				called = true
+				w.WriteHeader(http.StatusNoContent)
+			})
+			for _, tc := range []struct {
+				name, peer, host string
+				want             int
+			}{
+				{"DNS rebinding", "127.0.0.1:1234", "untrusted.example", http.StatusForbidden},
+				{"remote peer", "192.0.2.1:1234", "localhost", http.StatusForbidden},
+				{"local browser", "127.0.0.1:1234", "localhost", http.StatusNoContent},
+			} {
+				called = false
+				req := httptest.NewRequest(http.MethodGet, "http://"+tc.host+basePath+"/new", nil)
+				req.RemoteAddr = tc.peer
+				req.Header.Set("Sec-Fetch-Site", "same-origin")
+				resp := httptest.NewRecorder()
+				shared.ServeHTTP(resp, req)
+				if resp.Code != tc.want || called != (tc.want == http.StatusNoContent) {
+					t.Errorf("%s: status = %d, handler called = %t, want status %d", tc.name, resp.Code, called, tc.want)
+				}
+			}
+		})
+	}
+}
+
+func TestAdminUIRejectsUntrustedHostBeforeServingReads(t *testing.T) {
+	t.Parallel()
+
+	for _, basePath := range []string{"", "/tools/tunnel"} {
+		t.Run("base="+basePath, func(t *testing.T) {
+			t.Parallel()
+			mux := newRouteTestMux(t, config.AdminUIConfig{BasePath: basePath})
+			paths := []string{
+				"/", "/ui", "/assets/app.js", "/api/status", "/api/system", "/api/oauth",
+				"/api/logs", "/api/logs/export", "/api/logs/stream", "/api/log-level",
+				"/api/harpoon/status", "/api/harpoon/targets", "/api/harpoon/calls",
+				"/api/codex/status", "/api/codex/events", "/api/codex/events/stream",
+			}
+			if basePath != "" {
+				paths = append(paths, "", "/healthz", "/readyz", "/metrics")
+			}
+			// A streaming handler must not block the test if the guard regresses.
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+			for _, path := range paths {
+				req := httptest.NewRequest(http.MethodGet, "http://untrusted.example"+basePath+path, nil)
+				if strings.HasSuffix(path, "/stream") {
+					req = req.WithContext(ctx)
+				}
+				req.RemoteAddr = "127.0.0.1:1234"
+				resp := httptest.NewRecorder()
+				mux.ServeHTTP(resp, req)
+				if resp.Code != http.StatusForbidden || resp.Flushed || resp.Header().Get("Location") != "" {
+					t.Errorf("GET %s: want 403 before streaming or redirecting, got %d, flushed=%t, headers=%v", req.URL.Path, resp.Code, resp.Flushed, resp.Header())
+				}
+			}
+		})
+	}
+}
+
+func TestAdminUIProxyHosts(t *testing.T) {
+	t.Parallel()
+
+	for _, basePath := range []string{"", "/tools/tunnel"} {
+		t.Run("base="+basePath, func(t *testing.T) {
+			t.Parallel()
+			mux := newRouteTestMux(t, config.AdminUIConfig{
+				BasePath:     basePath,
+				PublicOrigin: &url.URL{Scheme: "https", Host: "admin.example:8443"},
+			})
+			paths := []string{"/ui", "/api/status"}
+			if basePath != "" {
+				paths = append(paths, "", "/healthz", "/readyz", "/metrics")
+			}
+			for _, tc := range []struct {
+				host    string
+				allowed bool
+			}{
+				{"admin.example:8443", true},
+				{"localhost:9090", true},
+				{"admin.example:9443", false},
+				{"untrusted.example", false},
+			} {
+				for _, path := range paths {
+					req := httptest.NewRequest(http.MethodGet, "http://"+tc.host+basePath+path, nil)
+					req.RemoteAddr = "127.0.0.1:1234"
+					req.Header.Set("X-Forwarded-Host", "admin.example:8443")
+					resp := httptest.NewRecorder()
+					mux.ServeHTTP(resp, req)
+					want := http.StatusForbidden
+					if tc.allowed {
+						want = http.StatusOK
+						if path == "" {
+							want = http.StatusTemporaryRedirect
+						}
+					}
+					if resp.Code != want {
+						t.Errorf("GET %s status = %d, want %d", req.URL, resp.Code, want)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestAdminUILogLevelWriteChecksHostAndOrigin(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name, host, origin, fetchSite string
+		wantStatus                    int
+		wantLevel                     slog.Level
+	}{
+		{"untrusted host", "untrusted.example", "", "", http.StatusForbidden, slog.LevelInfo},
+		{"DNS rebinding", "untrusted.example", "http://untrusted.example", "same-origin", http.StatusForbidden, slog.LevelInfo},
+		{"local client", "localhost:9090", "", "", http.StatusOK, slog.LevelDebug},
+		{"CSRF origin", "localhost:9090", "https://untrusted.example", "", http.StatusForbidden, slog.LevelInfo},
+		{"CSRF without origin", "localhost:9090", "", "cross-site", http.StatusForbidden, slog.LevelInfo},
+		{"cross-site with public origin", "localhost:9090", "https://admin.example", "cross-site", http.StatusForbidden, slog.LevelInfo},
+		{"local browser", "localhost:9090", "http://localhost:9090", "same-origin", http.StatusOK, slog.LevelDebug},
+		{"proxy", "localhost:9090", "https://admin.example", "same-origin", http.StatusOK, slog.LevelDebug},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			controller, err := tclog.NewLevelController(&config.LoggingConfig{Level: slog.LevelInfo})
+			if err != nil {
+				t.Fatal(err)
+			}
+			mux := http.NewServeMux()
+			if err := registerRoutes(routeParams{
+				AdminMux:      mux,
+				Lifecycle:     fxtest.NewLifecycle(t),
+				Buffer:        NewLogBufferWithCapacity(1),
+				LevelControl:  controller,
+				AdminUIConfig: &config.AdminUIConfig{PublicOrigin: &url.URL{Scheme: "https", Host: "admin.example"}},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			req := httptest.NewRequest(http.MethodPut, "http://localhost:9090/api/log-level", strings.NewReader(`{"level":"debug"}`))
+			req.RemoteAddr = "127.0.0.1:1234"
+			req.Host = tc.host
+			if tc.origin != "" {
+				req.Header.Set("Origin", tc.origin)
+			}
+			if tc.fetchSite != "" {
+				req.Header.Set("Sec-Fetch-Site", tc.fetchSite)
+			}
+			req.Header.Set("Content-Type", "application/json")
+			resp := httptest.NewRecorder()
+			mux.ServeHTTP(resp, req)
+			if resp.Code != tc.wantStatus || controller.Level() != tc.wantLevel {
+				t.Errorf("status and level = %d, %v, want %d, %v", resp.Code, controller.Level(), tc.wantStatus, tc.wantLevel)
+			}
+		})
 	}
 }
 
@@ -263,7 +452,7 @@ func TestAdminUIMountPreservesStreaming(t *testing.T) {
 				case <-r.Context().Done():
 				}
 			})
-			mountUI(adminMux, uiMux, basePath, false, "")
+			mountUI(adminMux, uiMux, basePath, false, nil)
 			server := httptest.NewServer(adminMux)
 			t.Cleanup(server.Close)
 			t.Cleanup(func() { close(release) })

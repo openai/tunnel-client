@@ -157,23 +157,13 @@ func TestListenHealthUnixSocketRemovesStaleSocket(t *testing.T) {
 	require.NoError(t, listener.Close())
 }
 
-func TestPreferredHealthHostUsesListenerIPWhenListenAddrHostUnspecified(t *testing.T) {
+func TestBuildHealthURLUsesLocalAuthorityForLoopbackAliases(t *testing.T) {
 	t.Parallel()
 
-	host := preferredHealthHost(":0", &net.TCPAddr{IP: net.ParseIP("127.0.0.1")})
-	require.Equal(t, "127.0.0.1", host)
-}
-
-func TestPreferredHealthHostWithWildcardListenAddr(t *testing.T) {
-	t.Parallel()
-
-	ln := listen(t, "tcp4", "127.0.0.1:0")
-	defer func() {
-		require.NoError(t, ln.Close())
-	}()
-
-	host := preferredHealthHost("0.0.0.0:0", ln.Addr().(*net.TCPAddr))
-	require.Equal(t, "127.0.0.1", host)
+	addr := &net.TCPAddr{IP: net.ParseIP("127.0.0.2"), Port: 8080}
+	require.Equal(t, "http://127.0.0.2:8080", mustBuildHealthURL(t, "local.example:0", addr))
+	require.Equal(t, "http://localhost:8080", mustBuildHealthURL(t, "localhost:0", addr))
+	require.Equal(t, "http://127.0.0.2:8080", mustBuildHealthURL(t, ":0", addr))
 }
 
 func TestRemoveURLFileMissingDoesNotError(t *testing.T) {
@@ -208,15 +198,6 @@ func TestWritePrivateURLFileReplacesSymlink(t *testing.T) {
 	urlContents, err := os.ReadFile(urlFile)
 	require.NoError(t, err)
 	require.Equal(t, "http://127.0.0.1:1234", string(urlContents))
-}
-
-func TestIsUnspecifiedHost(t *testing.T) {
-	t.Parallel()
-
-	require.True(t, isUnspecifiedHost("0.0.0.0"))
-	require.True(t, isUnspecifiedHost("::"))
-	require.False(t, isUnspecifiedHost("127.0.0.1"))
-	require.False(t, isUnspecifiedHost("localhost"))
 }
 
 func TestOkHandler(t *testing.T) {

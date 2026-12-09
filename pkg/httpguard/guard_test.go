@@ -109,7 +109,7 @@ func TestLocalOnly(t *testing.T) {
 			w.WriteHeader(http.StatusNoContent)
 		}), "custom")
 
-		req := httptest.NewRequest(http.MethodGet, "http://example.test", nil)
+		req := httptest.NewRequest(http.MethodGet, "http://localhost", nil)
 		req.RemoteAddr = "127.0.0.1:9999"
 		resp := httptest.NewRecorder()
 		handler.ServeHTTP(resp, req)
@@ -121,6 +121,102 @@ func TestLocalOnly(t *testing.T) {
 			t.Fatalf("status = %d, want %d", resp.Code, http.StatusNoContent)
 		}
 	})
+}
+
+func TestLocalOnlyAuthority(t *testing.T) {
+	t.Parallel()
+
+	handler := LocalOnly(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}), "")
+	for _, tc := range []struct {
+		host    string
+		network string
+		want    int
+	}{
+		{"localhost", "tcp", http.StatusNoContent},
+		{"LOCALHOST.:8080", "tcp", http.StatusNoContent},
+		{"127.0.0.2:8080", "tcp", http.StatusNoContent},
+		{"[::1]", "tcp", http.StatusNoContent},
+		{"[::1]:8080", "tcp", http.StatusNoContent},
+		{"unix", "unix", http.StatusNoContent},
+		{"other.example:8080", "tcp", http.StatusForbidden},
+		{"localhost.example", "tcp", http.StatusForbidden},
+		{"192.0.2.1", "tcp", http.StatusForbidden},
+		{"[2001:db8::1]", "tcp", http.StatusForbidden},
+		{"", "tcp", http.StatusForbidden},
+		{"localhost:", "tcp", http.StatusForbidden},
+		{"localhost:0", "tcp", http.StatusForbidden},
+		{"localhost:65536", "tcp", http.StatusForbidden},
+		{"localhost:bad", "tcp", http.StatusForbidden},
+		{"[localhost]", "tcp", http.StatusForbidden},
+		{"[::1.]", "tcp", http.StatusForbidden},
+		{"::1", "tcp", http.StatusForbidden},
+		{"[::1%25lo]", "tcp", http.StatusForbidden},
+		{"user@localhost", "tcp", http.StatusForbidden},
+		{"localhost/path", "tcp", http.StatusForbidden},
+	} {
+		t.Run(tc.network+"-"+tc.host, func(t *testing.T) {
+			t.Parallel()
+			req := httptest.NewRequest(http.MethodGet, "http://localhost/", nil)
+			req.Host = tc.host
+			req.RemoteAddr = "[::1]:1234"
+			if tc.network == "unix" {
+				req.RemoteAddr = "@"
+			}
+			req = req.WithContext(WithConnectionNetwork(req.Context(), tc.network))
+			req.Header.Set("X-Forwarded-Host", "localhost")
+			req.Header.Set("Forwarded", "host=localhost")
+			resp := httptest.NewRecorder()
+			handler.ServeHTTP(resp, req)
+			if resp.Code != tc.want {
+				t.Fatalf("status = %d, want %d", resp.Code, tc.want)
+			}
+		})
+	}
+}
+
+func TestGuardedMuxPublicAuthority(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		origin, host string
+		want         int
+	}{
+		{"https://admin.example", "ADMIN.example:443", http.StatusNoContent},
+		{"https://admin.example", "admin.example:80", http.StatusForbidden},
+		{"https://admin.example:8443", "admin.example", http.StatusForbidden},
+		{"https://admin.example:8443", "admin.example:8443", http.StatusNoContent},
+		{"https://admin.example:8443", "other.example:8443", http.StatusForbidden},
+		{"http://[2001:db8::1]", "[2001:db8:0::1]:80", http.StatusNoContent},
+	} {
+		t.Run(tc.origin+"-"+tc.host, func(t *testing.T) {
+			t.Parallel()
+			origin, err := url.Parse(tc.origin)
+			if err != nil {
+				t.Fatal(err)
+			}
+			mux := http.NewServeMux()
+			guarded := NewGuardedMux(mux, false, "").WithPublicOrigin(origin)
+			guarded.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusNoContent)
+			})
+			for _, peer := range []string{"127.0.0.1:1234", "192.0.2.1:1234"} {
+				req := httptest.NewRequest(http.MethodGet, "/", nil)
+				req.RemoteAddr = peer
+				req.Host = tc.host
+				resp := httptest.NewRecorder()
+				mux.ServeHTTP(resp, req)
+				want := tc.want
+				if peer == "192.0.2.1:1234" {
+					want = http.StatusForbidden
+				}
+				if resp.Code != want {
+					t.Errorf("peer %s: status = %d, want %d", peer, resp.Code, want)
+				}
+			}
+		})
+	}
 }
 
 func TestSameOriginUnsafe(t *testing.T) {
@@ -390,7 +486,7 @@ func TestGuardedMuxHandleFunc(t *testing.T) {
 		t.Fatalf("remote status = %d, want %d", remoteResp.Code, http.StatusForbidden)
 	}
 
-	loopbackReq := httptest.NewRequest(http.MethodGet, "http://example.test/healthz", nil)
+	loopbackReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/healthz", nil)
 	loopbackReq.RemoteAddr = "127.0.0.1:1234"
 	loopbackResp := httptest.NewRecorder()
 	mux.ServeHTTP(loopbackResp, loopbackReq)

@@ -1140,7 +1140,8 @@ later OAuth discovery commands or registry mutations.
   - Flag: `--harpoon.additional-transport=http-streamable`
   - Env: `HARPOON_ADDITIONAL_TRANSPORTS` (semicolon- or newline-delimited list)
   - Behavior: exposes the Harpoon MCP server over the admin/health HTTP server
-    at `POST /harpoon/mcp` (loopback-only unless `--allow-remote-ui` is set).
+    at `POST /harpoon/mcp`. This transport requires a Unix socket or a loopback
+    TCP peer with a `localhost` or loopback IP `Host`, even with `--allow-remote-ui`.
     MCP 2026-07-28 self-contained POST requests are sessionless. Legacy
     `initialize` / `notifications/initialized` POST flows remain stateful,
     including standalone SSE `GET` and session-termination `DELETE` requests
@@ -1356,7 +1357,14 @@ When running `tunnel-client run`, the tunnel client serves a lightweight web UI 
 - **UI entrypoints**: `GET /`, `GET /ui`, or `GET /ui/`
 - **Static assets**: `GET /assets/*`
 - **Remote access (optional)**
-  - By default, UI + log endpoints only respond to loopback clients (127.0.0.1/::1).
+  - By default, TCP requests to the UI and its APIs require a loopback peer
+    and a `Host` of `localhost` or a literal loopback IP, optionally with a port.
+    For a local reverse proxy that preserves a public host, configure the exact
+    public origin below. Unix socket clients can continue using a placeholder host.
+  - Enabling remote UI access permits non-loopback peers. Loopback TCP requests
+    still require a local or configured Host. Restrict remote access to trusted
+    operators and enforce allowed hosts at the proxy. Browser origin checks on
+    writes still apply.
   - Flag: `--allow-remote-ui`
   - Env: `ALLOW_REMOTE_UI`
   - Default: `false`
@@ -1388,9 +1396,11 @@ When running `tunnel-client run`, the tunnel client serves a lightweight web UI 
   - Env: `ADMIN_UI_PUBLIC_ORIGIN`
   - YAML: `admin_ui.public_origin`
   - Default: unset.
+  - Allows the configured hostname and effective port in the UI's TCP `Host`
+    check. A proxy can also rewrite the upstream host to `localhost` or a
+    loopback IP. The proxy must validate the incoming host before rewriting it.
   - Adds one exact HTTP(S) browser origin to the allowed `Origin` and `Referer`
-    origins for admin UI requests protected by the same-origin check (currently
-    Codex actions), after the existing UI network access check. Set it if the
+    origins for Codex actions and log-level changes. Set it if the
     proxy connects over loopback or Unix and the browser hostname is neither
     `localhost` nor a loopback IP, even when Host is preserved. Also set it when
     TLS termination or Host rewriting makes the browser and upstream origins

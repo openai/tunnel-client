@@ -318,24 +318,26 @@ func NewGuardedMux(adminMux *http.ServeMux) httpguard.GuardedMux {
 
 // BuildHarpoonHTTPEndpoint resolves the operator-facing streamable endpoint.
 func BuildHarpoonHTTPEndpoint(healthCfg *runtimeconfig.HealthConfig, svc runtimehealth.Service, timeout time.Duration) string {
+	var addr string
+	if healthCfg != nil {
+		addr = healthCfg.ListenAddr
+	}
 	if svc != nil {
-		if addr, err := svc.Addr(timeout); err == nil && addr != "" {
+		if bound, err := svc.Addr(timeout); err == nil && bound != "" {
 			if healthCfg != nil && healthCfg.UnixSocket != "" {
 				return healthurl.BuildUnixBaseURL(healthCfg.UnixSocket) + "/harpoon/mcp"
 			}
-			return fmt.Sprintf("http://%s/harpoon/mcp", addr)
+			addr = bound
 		}
 	}
-	if healthCfg == nil || healthCfg.ListenAddr == "" {
-		return ""
-	}
-	host, port, err := net.SplitHostPort(healthCfg.ListenAddr)
+	host, port, err := net.SplitHostPort(addr)
 	if err != nil || port == "" || port == "0" {
 		return ""
 	}
 	if host == "" {
 		host = "127.0.0.1"
 	}
+	host = healthurl.TCPHost("", host)
 	return fmt.Sprintf("http://%s/harpoon/mcp", net.JoinHostPort(host, port))
 }
 

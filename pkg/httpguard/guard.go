@@ -17,9 +17,10 @@ type connectionNetworkKey struct{}
 
 // GuardedMux wraps an http.ServeMux with loopback gating.
 type GuardedMux struct {
-	mux         *http.ServeMux
-	allowRemote bool
-	message     string
+	mux          *http.ServeMux
+	allowRemote  bool
+	message      string
+	publicOrigin *url.URL
 }
 
 // NewGuardedMux constructs a GuardedMux using the supplied loopback policy.
@@ -32,6 +33,16 @@ func NewGuardedMux(mux *http.ServeMux, allowRemote bool, message string) Guarded
 		allowRemote: allowRemote,
 		message:     message,
 	}
+}
+
+// WithPublicOrigin also accepts the authority preserved by a local UI proxy.
+// The caller must validate the HTTP(S) origin. This never grants remote access.
+func (g GuardedMux) WithPublicOrigin(origin *url.URL) GuardedMux {
+	g.publicOrigin = nil
+	if origin != nil {
+		g.publicOrigin = &url.URL{Scheme: origin.Scheme, Host: origin.Host}
+	}
+	return g
 }
 
 // Handle registers a pattern with loopback enforcement applied.
@@ -47,25 +58,61 @@ func (g GuardedMux) HandleFunc(pattern string, fn func(http.ResponseWriter, *htt
 	g.Handle(pattern, http.HandlerFunc(fn))
 }
 
-func (g GuardedMux) guard(next http.Handler) http.Handler {
-	if g.allowRemote {
-		return next
-	}
-	return LocalOnly(next, g.message)
+// LocalOnly accepts Unix sockets and loopback TCP requests with a local Host.
+func LocalOnly(next http.Handler, message string) http.Handler {
+	return NewGuardedMux(nil, false, message).guard(next)
 }
 
-// LocalOnly blocks non-loopback traffic with a configurable error message.
-func LocalOnly(next http.Handler, message string) http.Handler {
-	if message == "" {
-		message = defaultLoopbackMessage
-	}
+func (g GuardedMux) guard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !IsLoopbackRequest(r) {
-			http.Error(w, message, http.StatusForbidden)
+		local := IsLoopbackRequest(r)
+		if !local && !g.allowRemote {
+			http.Error(w, g.message, http.StatusForbidden)
+			return
+		}
+		// Allowing remote peers must not weaken Host checks on loopback TCP.
+		// Unix clients address a socket by path and may use a placeholder Host.
+		if local && ConnectionNetwork(r.Context()) != "unix" && !trustedLocalAuthority(r.Host, g.publicOrigin) {
+			http.Error(w, "untrusted local request host", http.StatusForbidden)
 			return
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+func trustedLocalAuthority(authority string, publicOrigin *url.URL) bool {
+	// Require a bare host[:port], with brackets only for IPv6 literals.
+	// Use the public scheme for omitted ports even if TLS terminates upstream.
+	scheme := "http"
+	if publicOrigin != nil {
+		scheme = publicOrigin.Scheme
+	}
+	for i := range len(authority) {
+		if authority[i] >= 0x80 || authority[i] == '%' {
+			return false
+		}
+	}
+	u, err := url.Parse(scheme + "://" + authority)
+	if err != nil || u.Host != authority || u.Hostname() == "" {
+		return false
+	}
+	host := u.Hostname()
+	if strings.HasPrefix(authority, "[") {
+		addr, err := netip.ParseAddr(host)
+		if err != nil || !addr.Is6() {
+			return false
+		}
+	} else if strings.Contains(host, ":") {
+		return false
+	}
+	port := originPort(u)
+	if port == "" {
+		return false
+	}
+	if isLocalAdminHost(host) {
+		return true
+	}
+	return publicOrigin != nil && originHostname(u) == originHostname(publicOrigin) && port == originPort(publicOrigin)
 }
 
 // SameOriginUnsafe rejects unsafe browser requests that do not originate from

@@ -3,6 +3,7 @@ package healthurl
 import (
 	"encoding/base64"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -17,6 +18,23 @@ type Target struct {
 	BaseURL        string
 	RequestBaseURL string
 	UnixSocketPath string
+}
+
+// TCPHost selects a usable host for links to the health listener. A DNS
+// alias bound to loopback would fail the local Host check, so advertise the
+// actual address there. Keep configured names for non-loopback listeners.
+func TCPHost(configuredHost, boundHost string) string {
+	boundIP := net.ParseIP(boundHost)
+	if boundIP.IsLoopback() && !strings.EqualFold(configuredHost, "localhost") {
+		return boundHost
+	}
+	if configuredHost != "" && !net.ParseIP(configuredHost).IsUnspecified() {
+		return configuredHost
+	}
+	if boundHost == "" || boundIP.IsUnspecified() {
+		return "localhost"
+	}
+	return boundHost
 }
 
 func BuildUnixBaseURL(socketPath string) string {

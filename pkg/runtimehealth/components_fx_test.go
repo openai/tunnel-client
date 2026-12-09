@@ -56,13 +56,21 @@ func TestComponentHealthDiscoversOptionalFxProviders(t *testing.T) {
 			app := fx.New(options...)
 			require.NoError(t, app.Err())
 			require.NotNil(t, service)
-			get := func(path string) *httptest.ResponseRecorder {
+			getFrom := func(host, path string) *httptest.ResponseRecorder {
 				r := httptest.NewRequest(http.MethodGet, path, nil)
+				r.Host = host
 				r.RemoteAddr = "127.0.0.1:1234"
 				w := httptest.NewRecorder()
 				mux.ServeHTTP(w, r)
 				return w
 			}
+			for _, path := range []string{"/health", "/health/mcp"} {
+				require.Equal(t, http.StatusForbidden, getFrom("other.example", path).Code, path)
+			}
+			for _, path := range []string{"/healthz", "/readyz", "/metrics"} {
+				require.Equal(t, http.StatusOK, getFrom("other.example", path).Code, path)
+			}
+			get := func(path string) *httptest.ResponseRecorder { return getFrom("localhost", path) }
 			compact := get("/health")
 			require.Equal(t, http.StatusOK, compact.Code)
 			require.NotContains(t, compact.Body.String(), `"components"`)

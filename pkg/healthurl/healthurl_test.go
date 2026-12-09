@@ -9,6 +9,16 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestTCPHost(t *testing.T) {
+	t.Parallel()
+
+	require.Equal(t, "localhost", TCPHost("0.0.0.0", "0.0.0.0"))
+	require.Equal(t, "localhost", TCPHost("::", "::"))
+	require.Equal(t, "::1", TCPHost("admin.example", "::1"))
+	require.Equal(t, "admin.example", TCPHost("admin.example", "192.0.2.1"))
+	require.Equal(t, "192.0.2.1", TCPHost("", "192.0.2.1"))
+}
+
 func TestParseUnixBaseURL(t *testing.T) {
 	t.Parallel()
 

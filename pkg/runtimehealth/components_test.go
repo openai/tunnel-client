@@ -261,6 +261,9 @@ func TestComponentHealthLocalAccess(t *testing.T) {
 			status           int
 		}{{"192.0.2.2:8000", "tcp", 403}, {"127.0.0.1:8000", "tcp", 200}, {"[::1]:8000", "tcp", 200}, {"@", "unix", 200}} {
 			request := httptest.NewRequest(http.MethodGet, path, nil)
+			if tc.network == "tcp" {
+				request.Host = "localhost"
+			}
 			request.RemoteAddr = tc.address
 			request = request.WithContext(httpguard.WithConnectionNetwork(context.Background(), tc.network))
 			w := httptest.NewRecorder()

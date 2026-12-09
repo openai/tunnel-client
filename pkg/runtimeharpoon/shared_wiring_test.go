@@ -46,6 +46,19 @@ func TestAdditionalStreamableTransportAcceptsSelfContained20260728POSTs(t *testi
 
 }
 
+func TestAdditionalStreamableTransportRequiresLocalHost(t *testing.T) {
+	t.Parallel()
+
+	endpoint := newAdditionalStreamableTransportEndpoint(t)
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, endpoint, nil)
+	require.NoError(t, err)
+	req.Host = "other.example"
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	require.NoError(t, resp.Body.Close())
+	require.Equal(t, http.StatusForbidden, resp.StatusCode)
+}
+
 func TestAdditionalStreamableTransportRejectsOversizedPOSTBeforeClassification(t *testing.T) {
 	t.Parallel()
 

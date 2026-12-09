@@ -176,6 +176,19 @@ func newAdminUIPrefixProxy(t *testing.T, backend, prefix string, strip bool) str
 func assertAdminUIPrefixFrontend(t *testing.T, client *http.Client, frontend adminUIPrefixFrontend, publicOriginAllowed bool) {
 	t.Helper()
 	root := frontend.origin + frontend.mount
+	t.Run("preserved-public-host", func(t *testing.T) {
+		origin, err := url.Parse(adminUIPrefixPublicOrigin)
+		require.NoError(t, err)
+		request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, root+"/ui", nil)
+		require.NoError(t, err)
+		request.Host = origin.Host
+		response, _ := doAdminUIPrefix(t, client, request)
+		want := http.StatusForbidden
+		if publicOriginAllowed {
+			want = http.StatusOK
+		}
+		require.Equal(t, want, response.StatusCode)
+	})
 	for _, entry := range []struct {
 		path         string
 		relativeRoot string
