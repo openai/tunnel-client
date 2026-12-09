@@ -288,14 +288,28 @@ func TestOpenAPIPollRoutingCorrectionContract(t *testing.T) {
 	if replacement["required"] != true {
 		t.Fatal("correction must require the replacement token header")
 	}
-	if !reflect.DeepEqual(token["schema"], replacement["schema"]) {
-		t.Fatal("poll and correction header token schemas differ")
+	pollSchema := mustMap(t, token["schema"], "poll.token.schema")
+	for _, status := range []string{"200", "204"} {
+		success := mustMap(t, responses[status], "poll.responses."+status)
+		hints := mustMap(t, success["headers"], "poll.headers")
+		hint := mustMap(t, hints["X-Tunnel-Shard-Token"], "poll.hint")
+		if hint["required"] == true || !reflect.DeepEqual(pollSchema, hint["schema"]) {
+			t.Fatalf("poll %s must advertise an optional hint accepted on the next poll", status)
+		}
+	}
+	const signedHint = "tr1 a-b.c_d.E0"
+	requireValidAgainstSchema(t, spec, pollSchema, signedHint, "signed poll hint")
+	for _, bad := range []string{"a b", "a,b", "tr1 a..c", "tr1 a.b.c=", "tr1 a.b.c.d", strings.Repeat("x", 4097)} {
+		if err := validateAgainstSchema(spec, pollSchema, bad, "$"); err == nil {
+			t.Fatalf("invalid poll hint accepted by schema: %q", bad)
+		}
 	}
 	tokenSchema := mustMap(t, replacement["schema"], "correction.token.schema")
 	for _, token := range []string{"opaque-placement-token", strings.Repeat("x", 4096)} {
 		requireValidAgainstSchema(t, spec, tokenSchema, token, "valid replacement header")
+		requireValidAgainstSchema(t, spec, pollSchema, token, "valid poll echo")
 	}
-	for _, token := range []any{nil, "", "a,b", "a b", "a\tb", "a\nb", "é", strings.Repeat("x", 4097)} {
+	for _, token := range []any{nil, "", signedHint, "a,b", "a b", "a\tb", "a\nb", "é", strings.Repeat("x", 4097)} {
 		if err := validateAgainstSchema(spec, tokenSchema, token, "$"); err == nil {
 			t.Fatalf("invalid replacement header accepted by schema: %v", token)
 		}
