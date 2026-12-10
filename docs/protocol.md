@@ -343,14 +343,14 @@ client must not assume the requested duration is exact.
 `limit` controls only the requested poll batch size. It is not an execution
 concurrency limit; each client chooses its own bounded concurrency.
 
-Start polling without `X-Tunnel-Shard-Token`. On a tokenless poll, a `204` or
-successfully decoded `200` may supply this header for the tunnel's current
-placement. Keep the opaque value in memory and send it unchanged on subsequent
-polls to the same endpoint. Ignore absent or invalid headers. Services that
-omit the header can continue to serve tokenless polls.
+Start polling without `X-Tunnel-Shard-Token`. On any `204` or successfully
+decoded `200`, a valid value of this header replaces the in-memory polling
+hint for the exact tunnel ID, endpoint and residency. Echo the opaque value
+unchanged on subsequent polls. Missing, repeated or malformed headers leave
+the cached hint unchanged. The service decides when to renew a hint.
 
-Only a validated `409 wrong_cluster` correction can replace an active polling
-token. Retry after backoff. Repeated corrections or destination failures can
+On a validated `409 wrong_cluster` correction, apply the correction and
+retry after backoff. Repeated corrections or destination failures can
 trigger tokenless bootstrap again. See [poll routing](routing-correction.md)
 for the wire exchange, validation rules and recovery limits.
 
@@ -805,8 +805,8 @@ loop:
   poll_received_at = monotonic_now()  # immediately when response headers arrive
 
   if poll.status == 204 or (poll.status == 200 and decode_succeeded(poll)):
-    if polling_token is absent:
-      polling_token = valid_polling_token_or_absent(poll.headers)
+    if valid_polling_token(poll.headers):
+      polling_token = poll.headers["X-Tunnel-Shard-Token"]
   else:
     handle_control_plane_error(poll)  # includes correction, recovery and backoff
     continue

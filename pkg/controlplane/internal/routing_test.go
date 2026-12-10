@@ -546,7 +546,59 @@ func TestPollRoutingErrorsNeverExposeCorrectionPayloads(t *testing.T) {
 	}
 }
 
-func TestPollRoutingLearnsPlacementFromSuccess(t *testing.T) {
+func TestPollRoutingRefreshesOpaqueHints(t *testing.T) {
+	t.Parallel()
+	const compact = "a-b.c_d.E0" // Valid header syntax with no decodable claims.
+	steps := []struct {
+		sent, hint, want string
+		status           int
+	}{
+		{"", "first", "first", 204},
+		{"first", compact, compact, 204},
+		{compact, "next.v2/+==", "next.v2/+==", 200},
+		{"next.v2/+==", "next.v2/+==", "next.v2/+==", 204},
+		{"next.v2/+==", "first", "first", 200},
+	}
+	i := 0
+	client := newRoutingTestClient(t, "https://eu.api.openai.com", "tunnel", func(req *http.Request) (*http.Response, error) {
+		step := steps[i]
+		i++
+		assert.Equal(t, step.sent, req.Header.Get(routingTestTokenHeader))
+		body := ""
+		if step.status == 200 {
+			body = `{"commands":[]}`
+		}
+		return routingTestResponse(req, step.status, http.Header{routingTestTokenHeader: {step.hint}}, body), nil
+	})
+	for _, step := range steps {
+		_, _, err := client.Poll(t.Context(), 1)
+		require.NoError(t, err)
+		assertRoutingState(t, client, step.want, nil)
+	}
+}
+
+func TestPollRoutingLateHintCannotReplaceCurrentState(t *testing.T) {
+	t.Parallel()
+	for _, hint := range []string{"refreshed", "current", ""} {
+		s := pollRoutingState{token: "current"}
+		delayed := s.snapshot()
+		resp := &http.Response{Header: make(http.Header)}
+		if hint != "" {
+			resp.Header.Set(routingTestTokenHeader, hint)
+		}
+		s.complete(s.snapshot(), nil, resp, false)
+		resp.Header.Set(routingTestTokenHeader, "delayed")
+		s.complete(delayed, nil, resp, false)
+
+		want := "current"
+		if hint != "" {
+			want = hint
+		}
+		assert.Equal(t, want, s.snapshot().token, "winning hint %q", hint)
+	}
+}
+
+func TestPollRoutingRefreshPreservesCorrectionWatermark(t *testing.T) {
 	t.Parallel()
 	attempts := 0
 	client := newRoutingTestClient(t, "https://eu.api.openai.com", "tunnel", func(req *http.Request) (*http.Response, error) {
@@ -559,9 +611,12 @@ func TestPollRoutingLearnsPlacementFromSuccess(t *testing.T) {
 		case 2:
 			assert.Equal(t, []string{"opaque.v1/+=="}, req.Header.Values(routingTestTokenHeader))
 			return routingTestCorrection(req, "route-b", 42), nil
-		default:
+		case 3:
 			assert.Equal(t, []string{"route-b"}, req.Header.Values(routingTestTokenHeader))
 			return routingTestResponse(req, 204, http.Header{routingTestTokenHeader: {"unversioned"}}, ""), nil
+		default:
+			assert.Equal(t, []string{"unversioned"}, req.Header.Values(routingTestTokenHeader))
+			return routingTestCorrection(req, "route-b", 42), nil
 		}
 	})
 	commands, _, err := client.Poll(t.Context(), 1)
@@ -573,8 +628,12 @@ func TestPollRoutingLearnsPlacementFromSuccess(t *testing.T) {
 	require.Error(t, err)
 	_, _, err = client.Poll(t.Context(), 1)
 	require.NoError(t, err)
+	assertRoutingState(t, client, "unversioned", new(uint64(42)))
+	_, _, err = client.Poll(t.Context(), 1)
+	require.Error(t, err)
 	assertRoutingState(t, client, "route-b", new(uint64(42)))
-	assert.Equal(t, 3, attempts)
+	assert.Equal(t, "legacy-command-token", commands[0].ShardToken())
+	assert.Equal(t, 4, attempts)
 }
 
 func TestPollRoutingDecodeFailureDoesNotLearnToken(t *testing.T) {
@@ -582,9 +641,12 @@ func TestPollRoutingDecodeFailureDoesNotLearnToken(t *testing.T) {
 	client := newRoutingTestClient(t, "https://eu.api.openai.com", "tunnel", func(req *http.Request) (*http.Response, error) {
 		return routingTestResponse(req, 200, http.Header{routingTestTokenHeader: {"route-a"}}, `{"commands":`), nil
 	})
-	_, _, err := client.Poll(t.Context(), 1)
-	require.Error(t, err)
-	assertRoutingState(t, client, "", nil)
+	for _, initial := range []string{"", "previous"} {
+		client.routing.token = initial
+		_, _, err := client.Poll(t.Context(), 1)
+		require.Error(t, err)
+		assertRoutingState(t, client, initial, nil)
+	}
 }
 
 func TestPollRoutingIgnoresInvalidSuccessHeaders(t *testing.T) {
@@ -598,9 +660,12 @@ func TestPollRoutingIgnoresInvalidSuccessHeaders(t *testing.T) {
 			client := newRoutingTestClient(t, "https://eu.api.openai.com", "tunnel", func(req *http.Request) (*http.Response, error) {
 				return routingTestResponse(req, 200, http.Header{routingTestTokenHeader: values}, `{"commands":[]}`), nil
 			})
-			_, _, err := client.Poll(t.Context(), 1)
-			require.NoError(t, err)
-			assertRoutingState(t, client, "", nil)
+			for _, initial := range []string{"", "previous"} {
+				client.routing.token = initial
+				_, _, err := client.Poll(t.Context(), 1)
+				require.NoError(t, err)
+				assertRoutingState(t, client, initial, nil)
+			}
 		})
 	}
 }
@@ -652,8 +717,7 @@ func TestPollRoutingBootstrapPreservesCorrectionWatermark(t *testing.T) {
 
 func TestRoutingCorrectionsDoNotRetryOrChangeNonPollRequests(t *testing.T) {
 	t.Parallel()
-	// Spaces and commas are invalid for newly learned polling tokens, but old
-	// command tokens must keep their existing HTTP header semantics.
+	// Command tokens retain their own HTTP header semantics.
 	const commandToken = "legacy command,token"
 	attempts := 0
 	client := newRoutingTestClient(t, "https://eu.api.openai.com", "tunnel", func(req *http.Request) (*http.Response, error) {

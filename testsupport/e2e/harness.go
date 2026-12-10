@@ -248,6 +248,9 @@ type TunnelClient struct {
 	name   string
 	app    *fxtest.App
 	poller *pollerControl
+
+	// Fetcher allows a test to overlap a poll with the running poller on the same client.
+	Fetcher controlplane.Fetcher
 }
 
 // Name returns the deterministic instance label added to control-plane test requests.
@@ -629,6 +632,7 @@ func (h *Harness) startTunnelClient(t testing.TB) *TunnelClient {
 		logWriter = io.Discard
 	}
 	poller := newPollerControl()
+	client := &TunnelClient{name: clientName, poller: poller}
 	var (
 		harpoonRegistry  *harpoon.Registry
 		mcpProbeState    *mcpclient.ProbeState
@@ -642,7 +646,7 @@ func (h *Harness) startTunnelClient(t testing.TB) *TunnelClient {
 	options := []fx.Option{
 		fx.Provide(func() io.Writer { return logWriter }),
 		fx.WithLogger(func(*slog.Logger) fxevent.Logger { return fxevent.NopLogger }),
-		fx.Populate(&harpoonRegistry, &mcpProbeState, &oauthState, &startupCatalog, &pollHealth, &deliveryHealth, &queueHealth, &dispatcherHealth),
+		fx.Populate(&client.Fetcher, &harpoonRegistry, &mcpProbeState, &oauthState, &startupCatalog, &pollHealth, &deliveryHealth, &queueHealth, &dispatcherHealth),
 		fx.Decorate(func(fetcher controlplane.Fetcher) controlplane.Fetcher {
 			return poller.wrap(fetcher, h.commandObserver)
 		}),
@@ -659,13 +663,8 @@ func (h *Harness) startTunnelClient(t testing.TB) *TunnelClient {
 			fx.ResultTags(`name:"mcp_injected_transport"`),
 		)))
 	}
-	app := fxtest.New(t, app.Options(cfg, options...)...)
-	app.RequireStart()
-	client := &TunnelClient{
-		name:   clientName,
-		app:    app,
-		poller: poller,
-	}
+	client.app = fxtest.New(t, app.Options(cfg, options...)...)
+	client.app.RequireStart()
 	h.clients = append(h.clients, client)
 	if len(h.clients) == 1 {
 		h.HarpoonRegistry = harpoonRegistry

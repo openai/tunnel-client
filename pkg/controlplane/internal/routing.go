@@ -54,6 +54,12 @@ func (s *pollRoutingState) complete(attempt routingAttempt, correction *wiretype
 	if correction == nil && success == nil && !failedDestination {
 		return
 	}
+	var hint string
+	if success != nil {
+		if values := success.Header[wiretypes.ShardTokenHeader]; len(values) == 1 && values[0] != attempt.token {
+			hint = wiretypes.PollRoutingToken(success.Header)
+		}
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if attempt.generation != s.generation {
@@ -63,10 +69,10 @@ func (s *pollRoutingState) complete(attempt routingAttempt, correction *wiretype
 	switch {
 	case success != nil:
 		s.failures, s.corrections = 0, 0
-		// Success carries no revision. Only bootstrap an empty route, keeping
-		// the last correction's revision and accepted token even after recovery.
-		if s.token == "" {
-			s.token = wiretypes.PollRoutingToken(success.Header)
+		// Refresh only the outbound hint. Equal-revision corrections still
+		// compare against the last accepted correction token.
+		if hint != "" {
+			s.token = hint
 		}
 	case correction != nil:
 		s.failures = 0

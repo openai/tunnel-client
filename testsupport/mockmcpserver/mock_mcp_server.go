@@ -164,6 +164,13 @@ func WithToolListChangedNotificationsDisabled() Option {
 	}
 }
 
+// WithStatelessHTTP allows a standalone tool call without a prior MCP session.
+func WithStatelessHTTP() Option {
+	return func(m *MockMCPServer) {
+		m.statelessHTTP = true
+	}
+}
+
 // WithTLSServer starts the mock MCP server with TLS enabled.
 func WithTLSServer() Option {
 	return func(m *MockMCPServer) {
@@ -209,6 +216,7 @@ type MockMCPServer struct {
 	requiredHeaders []requiredHeader
 	hostHandlers    map[string]http.Handler
 
+	statelessHTTP  bool
 	useTLS         bool
 	unixSocketPath string
 
@@ -274,7 +282,7 @@ func (m *MockMCPServer) Start(t testing.TB) {
 
 	server := m.newServerLocked()
 
-	streamableHandler := mcp.NewStreamableHTTPHandler(func(r *http.Request) *mcp.Server { return server }, nil)
+	streamableHandler := mcp.NewStreamableHTTPHandler(func(r *http.Request) *mcp.Server { return server }, &mcp.StreamableHTTPOptions{Stateless: m.statelessHTTP})
 	var protectedHandler http.Handler = streamableHandler
 	scheme := "http"
 	if m.useTLS {
