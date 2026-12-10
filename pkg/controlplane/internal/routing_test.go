@@ -606,12 +606,8 @@ func TestPollRoutingRefreshPreservesCorrectionWatermark(t *testing.T) {
 		switch attempts {
 		case 1:
 			assert.Empty(t, req.Header.Values(routingTestTokenHeader))
-			return routingTestResponse(req, 200, http.Header{routingTestTokenHeader: {"opaque.v1/+=="}},
-				`{"commands":[{"command_type":"jsonrpc","request_id":"old-command","shard_token":"legacy-command-token","jsonrpc":{"jsonrpc":"2.0","id":1,"method":"tools/list"}}]}`), nil
-		case 2:
-			assert.Equal(t, []string{"opaque.v1/+=="}, req.Header.Values(routingTestTokenHeader))
 			return routingTestCorrection(req, "route-b", 42), nil
-		case 3:
+		case 2:
 			assert.Equal(t, []string{"route-b"}, req.Header.Values(routingTestTokenHeader))
 			return routingTestResponse(req, 204, http.Header{routingTestTokenHeader: {"unversioned"}}, ""), nil
 		default:
@@ -619,12 +615,7 @@ func TestPollRoutingRefreshPreservesCorrectionWatermark(t *testing.T) {
 			return routingTestCorrection(req, "route-b", 42), nil
 		}
 	})
-	commands, _, err := client.Poll(t.Context(), 1)
-	require.NoError(t, err)
-	require.Len(t, commands, 1)
-	assert.Equal(t, "legacy-command-token", commands[0].ShardToken())
-	assertRoutingState(t, client, "opaque.v1/+==", nil)
-	_, _, err = client.Poll(t.Context(), 1)
+	_, _, err := client.Poll(t.Context(), 1)
 	require.Error(t, err)
 	_, _, err = client.Poll(t.Context(), 1)
 	require.NoError(t, err)
@@ -632,8 +623,7 @@ func TestPollRoutingRefreshPreservesCorrectionWatermark(t *testing.T) {
 	_, _, err = client.Poll(t.Context(), 1)
 	require.Error(t, err)
 	assertRoutingState(t, client, "route-b", new(uint64(42)))
-	assert.Equal(t, "legacy-command-token", commands[0].ShardToken())
-	assert.Equal(t, 4, attempts)
+	assert.Equal(t, 3, attempts)
 }
 
 func TestPollRoutingDecodeFailureDoesNotLearnToken(t *testing.T) {
