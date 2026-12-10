@@ -51,7 +51,10 @@ func TestRegisteredHeaderRulesSuppressControlPlaneRawLogging(t *testing.T) {
 						switch req.URL.Path {
 						case "/v1/tunnels/test-tunnel/poll":
 							_, _ = io.WriteString(w, `{"commands":[{"command_type":"jsonrpc","request_id":"test-request","channel":"harpoon","shard_token":"test-shard","created_at":"2026-01-01T00:00:00Z","meta":{},"jsonrpc":{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"call_target","arguments":{"headers":{"Authorization":"Bearer `+callerSecret+`"}}}}}]}`)
+						case "/v1/tunnels/test-tunnel":
+							_, _ = io.WriteString(w, `{}`)
 						case "/v1/tunnels/test-tunnel/response":
+							w.Header().Set("X-Tunnel-Shard-Token", "new-hint")
 							body, err := io.ReadAll(req.Body)
 							if err != nil {
 								t.Errorf("read posted response: %v", err)
@@ -132,7 +135,7 @@ func TestRegisteredHeaderRulesSuppressControlPlaneRawLogging(t *testing.T) {
 					// suppresses unsafe raw dumps independently of header policy.
 					for _, marker := range []string{callerSecret, "test-shard", "raw http request", "raw http response"} {
 						if strings.Contains(logs.String(), marker) {
-							t.Fatalf("poll raw logging exposed %q (rich=%t)", marker, rich)
+							t.Fatalf("poll raw logging exposed sensitive data (rich=%t)", rich)
 						}
 					}
 					response := types.NewTunnelResponse(types.ChannelHarpoon, json.RawMessage(`{"jsonrpc":"2.0","id":1,"result":{"value":"`+resultSecret+`"}}`), http.StatusOK, nil)
@@ -143,9 +146,17 @@ func TestRegisteredHeaderRulesSuppressControlPlaneRawLogging(t *testing.T) {
 					if body := <-posted; !strings.Contains(body, resultSecret) {
 						t.Fatal("control-plane transport did not deliver the response payload")
 					}
-					// Response delivery retains its existing rich-header policy:
-					// it must suppress payload dumps only for registered secrets.
-					for _, marker := range []string{resultSecret, "raw http request", "raw http response"} {
+					// Both directions of an upload can also carry routing tokens.
+					for _, marker := range []string{resultSecret, "test-shard", "new-hint", "raw http request", "raw http response"} {
+						if strings.Contains(logs.String(), marker) {
+							t.Fatalf("upload raw logging exposed sensitive data (rich=%t)", rich)
+						}
+					}
+					// Metadata still follows the registered header policy.
+					if _, err := client.FetchTunnelMetadata(t.Context()); err != nil {
+						t.Fatal(err)
+					}
+					for _, marker := range []string{"raw http request", "raw http response"} {
 						if strings.Contains(logs.String(), marker) == rich {
 							t.Fatalf("log marker %q visibility did not match header policy (rich=%t)", marker, rich)
 						}

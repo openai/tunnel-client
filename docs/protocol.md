@@ -36,8 +36,9 @@ The canonical client endpoints are:
 | `GET` | `/v1/tunnels/{tunnel_id}/poll` | Long-poll for pending commands. |
 | `POST` | `/v1/tunnels/{tunnel_id}/response` | Return the result for one command. |
 
-Use the plural `/v1/tunnels/...` paths. Singular `/v1/tunnel/...` paths are
-compatibility aliases and are not part of the contract for new clients.
+The examples use the default `/v1/tunnels` base path. The same poll and
+response rules apply when configured for `/v2/tunnels`. Singular
+`/v1/tunnel/...` paths are compatibility aliases for older clients.
 
 Tunnel IDs are opaque identifiers. Clients accept the existing
 `tunnel_<32 lowercase letters or digits>` form and
@@ -508,9 +509,18 @@ Content-Type: application/json
 X-Tunnel-Shard-Token: opaque-shard-token
 ```
 
-The shard token belongs in the HTTP header only; never put it in the JSON
-body. `X-Client-Request-Id` is optional diagnostic correlation when the client
-has one.
+Keep the token out of the JSON body. Use the command's original value for
+every progress notification, completion and retry, even when another command
+refreshes routing. Never substitute a polling hint for a missing command token.
+`X-Client-Request-Id` is optional diagnostic correlation when the client has one.
+
+An HTTP `200` from `POST /response` may carry one `X-Tunnel-Shard-Token` in
+its **response headers**. Only learn a hint for a command tied to an eligible
+poll on this client. Apply the [poll hint rules](routing-correction.md) for
+subsequent polls. Ignore headers on other statuses, including `404`. A missing,
+repeated or malformed hint leaves the current route unchanged. The upload is
+still accepted and must not be retried. Older services may omit this header
+indefinitely.
 
 JSON-RPC result example:
 
@@ -793,20 +803,23 @@ process(command, deadline):
 
   # Dispatch yields zero or more notifications, then a terminal response.
   for response in dispatch_by_command_type(command):
-    POST /v1/tunnels/{tunnel_id}/response
+    generation = routing.snapshot_generation()  # shared across retries
+    upload = POST /v1/tunnels/{tunnel_id}/response
       header X-Tunnel-Shard-Token = command.shard_token
       body.request_id = command.request_id
       body.channel = command.channel
       body.resp_* = response
+    if upload.status == 200:
+      routing.refresh_routing_hint(generation, upload.headers, command.poll_generation)
 
 loop:
+  generation, polling_token = routing.snapshot()
   poll = GET /v1/tunnels/{tunnel_id}/poll?limit=25&timeout_ms=15000
     header X-Tunnel-Shard-Token = polling_token if present
   poll_received_at = monotonic_now()  # immediately when response headers arrive
 
   if poll.status == 204 or (poll.status == 200 and decode_succeeded(poll)):
-    if valid_polling_token(poll.headers):
-      polling_token = poll.headers["X-Tunnel-Shard-Token"]
+    routing.refresh_routing_hint(generation, poll.headers, none)
   else:
     handle_control_plane_error(poll)  # includes correction, recovery and backoff
     continue
@@ -814,6 +827,7 @@ loop:
     continue
 
   for command in poll.body.commands:
+    command.poll_generation = generation
     deadline = none
     timeout = parse_optional_response_timeout(command.response_timeout)
     if timeout is valid:

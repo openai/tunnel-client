@@ -1,6 +1,7 @@
 package internal
 
 import (
+	"context"
 	"net/http"
 	"time"
 
@@ -42,6 +43,13 @@ type basePolledCommand struct {
 	shardToken string
 	channel    types.Channel
 	deadline   *time.Time
+	routing    commandRouting
+}
+
+// WithResponseRouting carries the delivering poll's generation through dispatch
+// without retaining a request ID map or changing the command's wire token.
+func (c *basePolledCommand) WithResponseRouting(ctx context.Context) context.Context {
+	return context.WithValue(ctx, commandRoutingKey{}, c.routing)
 }
 
 func (c *basePolledCommand) RequestID() types.RequestID { return c.requestID }

@@ -22,6 +22,7 @@ import (
 
 	"github.com/openai/tunnel-client/pkg/config"
 	"github.com/openai/tunnel-client/pkg/controlplane"
+	"github.com/openai/tunnel-client/pkg/controlplane/wiretypes"
 	tclog "github.com/openai/tunnel-client/pkg/log"
 	"github.com/openai/tunnel-client/pkg/tunnelctx"
 	"github.com/openai/tunnel-client/pkg/types"
@@ -582,19 +583,19 @@ func TestPollRoutingLateHintCannotReplaceCurrentState(t *testing.T) {
 	for _, hint := range []string{"refreshed", "current", ""} {
 		s := pollRoutingState{token: "current"}
 		delayed := s.snapshot()
-		resp := &http.Response{Header: make(http.Header)}
+		header := make(http.Header)
 		if hint != "" {
-			resp.Header.Set(routingTestTokenHeader, hint)
+			header.Set(routingTestTokenHeader, hint)
 		}
-		s.complete(s.snapshot(), nil, resp, false)
-		resp.Header.Set(routingTestTokenHeader, "delayed")
-		s.complete(delayed, nil, resp, false)
+		s.refreshRoutingHint(s.snapshot(), header, nil)
+		header.Set(routingTestTokenHeader, "delayed")
+		s.refreshRoutingHint(delayed, header, nil)
 
 		want := "current"
 		if hint != "" {
 			want = hint
 		}
-		assert.Equal(t, want, s.snapshot().token, "winning hint %q", hint)
+		assert.True(t, want == s.snapshot().token, "late poll replaced the current hint")
 	}
 }
 
@@ -1103,7 +1104,7 @@ func TestPollRoutingCommandReceiptLogsOnlyBoundedDeliveryMetadata(t *testing.T) 
 				},
 			}}})
 			require.NoError(t, err)
-			commands, err := client.decodeCommands(context.Background(), bytes.NewReader(payload), 1, polledAt)
+			commands, err := client.decodeCommands(context.Background(), bytes.NewReader(payload), 1, polledAt, 0)
 			require.NoError(t, err)
 			require.Len(t, commands, 1)
 			assert.Equal(t, privateToken, commands[0].ShardToken(), "the log must omit metadata present on the accepted command")
@@ -1146,6 +1147,273 @@ func TestPollRoutingCommandReceiptLogsOnlyBoundedDeliveryMetadata(t *testing.T) 
 			for _, private := range []string{privateToken, privateSession, privateHeader, privateRPCID, privatePayload, privateTimeout, "private-tool-name"} {
 				assert.NotContains(t, string(encoded), private)
 			}
+		})
+	}
+}
+
+func routingCommandContext(t *testing.T, cmd controlplane.PolledCommand) context.Context {
+	t.Helper()
+	ctx := tunnelctx.ContextWithShardToken(t.Context(), cmd.ShardToken())
+	return cmd.(*jsonRpcCommand).WithResponseRouting(ctx)
+}
+
+func trackedUploadContext(t *testing.T, client *TunnelServiceClient, token string) context.Context {
+	t.Helper()
+	cmd := new(jsonRpcCommand)
+	cmd.shardToken = token
+	cmd.routing = commandRouting{state: &client.routing, generation: client.routing.snapshot().generation}
+	return routingCommandContext(t, cmd)
+}
+
+func TestPostResponseRoutingHeadersAndRetries(t *testing.T) {
+	t.Parallel()
+	const command = "opaque command,with punctuation"
+	const initial = "initial"
+	for _, tc := range []struct {
+		name          string
+		status, posts int
+		values        []string
+	}{
+		{"unchanged", 200, 1, []string{initial}},
+		{"absent", 200, 1, nil},
+		{"duplicate", 200, 1, []string{"same", "same"}},
+		{"combined", 200, 1, []string{"one,two"}},
+		{"whitespace", 200, 1, []string{"not valid"}},
+		{"oversized", 200, 1, []string{strings.Repeat("x", wiretypes.MaxRoutingTokenBytes+1)}},
+		{"already fulfilled", 404, 1, []string{"ignored"}},
+		{"rejected", 400, 1, []string{"ignored"}},
+		{"retry", 503, 2, []string{"ignored"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			posts := 0
+			want := initial
+			client := newRoutingTestClient(t, "https://example.com", "tunnel", func(req *http.Request) (*http.Response, error) {
+				if req.Method == http.MethodGet {
+					assert.True(t, req.Header.Get(routingTestTokenHeader) == want, "poll hint changed")
+					return routingTestResponse(req, 204, http.Header{routingTestTokenHeader: {"newer"}}, ""), nil
+				}
+				posts++
+				assert.True(t, req.Header.Get(routingTestTokenHeader) == command, "wrong upload token")
+				if posts == 1 {
+					return routingTestResponse(req, tc.status, http.Header{routingTestTokenHeader: tc.values}, ""), nil
+				}
+				return routingTestResponse(req, 200, http.Header{routingTestTokenHeader: {"late"}}, ""), nil
+			})
+			client.routing.token = want
+			client.retrySleep = func(ctx context.Context, _ time.Duration) bool {
+				// Move routing during backoff. The retry must discard its late hint.
+				require.Equal(t, 503, tc.status)
+				_, _, err := client.Poll(ctx, 1)
+				require.NoError(t, err)
+				want = "newer"
+				return true
+			}
+			ctx := trackedUploadContext(t, client, command)
+			_, err := client.PostResponse(ctx, "req", types.NewNotificationAck(types.DefaultChannel, 200, nil))
+			require.Equal(t, tc.status == 400, err != nil)
+			require.Equal(t, tc.posts, posts)
+			require.EqualValues(t, tc.posts-1, client.routing.snapshot().generation)
+			_, _, err = client.Poll(t.Context(), 1)
+			require.NoError(t, err)
+		})
+	}
+}
+
+func TestPostResponseRoutingInterleavedCommands(t *testing.T) {
+	t.Parallel()
+	const batch = `{"commands":[
+		{"command_type":"jsonrpc","request_id":"a","shard_token":"a/+","jsonrpc":{"jsonrpc":"2.0","id":1,"method":"tools/list"}},
+		{"command_type":"jsonrpc","request_id":"b","shard_token":"b!","jsonrpc":{"jsonrpc":"2.0","id":2,"method":"tools/list"}}]}`
+	entered, release := make(chan struct{}), make(chan struct{})
+	var calls atomic.Int32
+	client := newRoutingTestClient(t, "https://eu.api.openai.com", "tunnel", func(req *http.Request) (*http.Response, error) {
+		token := req.Header.Get(routingTestTokenHeader)
+		switch calls.Add(1) {
+		case 1:
+			return routingTestResponse(req, 200, http.Header{routingTestTokenHeader: {"initial"}}, batch), nil
+		case 2: // A's progress stays in flight while B completes.
+			assert.True(t, token == "a/+")
+			close(entered)
+			<-release
+		case 3:
+			assert.True(t, token == "b!")
+			return routingTestResponse(req, 200, http.Header{routingTestTokenHeader: {"renewed"}}, ""), nil
+		case 4:
+			assert.True(t, token == "renewed")
+			return routingTestCorrection(req, "corrected", 42), nil
+		case 5: // A's final upload starts after the correction.
+			assert.True(t, token == "a/+")
+		default:
+			assert.True(t, token == "corrected", "late upload replaced correction")
+			return routingTestResponse(req, 204, nil, ""), nil
+		}
+		return routingTestResponse(req, 200, http.Header{routingTestTokenHeader: {"stale"}}, ""), nil
+	})
+	commands, _, err := client.Poll(t.Context(), 2)
+	require.NoError(t, err)
+	require.Equal(t, 2, len(commands))
+	a, b := routingCommandContext(t, commands[0]), routingCommandContext(t, commands[1])
+	done := make(chan error, 1)
+	go func() {
+		progress := types.NewJSONRPCNotification(types.DefaultChannel, json.RawMessage(`{"jsonrpc":"2.0","method":"notifications/progress"}`), 200, nil)
+		_, err := client.PostResponse(a, "a", progress)
+		done <- err
+	}()
+	select {
+	case <-entered:
+	case <-done:
+		t.Fatal("progress upload did not reach the transport")
+	}
+	final := types.NewTunnelResponse(types.DefaultChannel, json.RawMessage(`{"jsonrpc":"2.0","id":2,"result":{}}`), 200, nil)
+	_, err = client.PostResponse(b, "b", final)
+	assert.NoError(t, err)
+	_, _, err = client.Poll(t.Context(), 1)
+	assert.Error(t, err)
+	close(release)
+	require.NoError(t, <-done)
+	_, err = client.PostResponse(a, "a", types.NewTunnelResponse(types.DefaultChannel, json.RawMessage(`{"jsonrpc":"2.0","id":1,"result":{}}`), 200, nil))
+	require.NoError(t, err)
+	_, _, err = client.Poll(t.Context(), 1)
+	require.NoError(t, err)
+	require.EqualValues(t, 6, calls.Load())
+
+	other := newRoutingTestClient(t, "https://api.openai.com", "tunnel", func(req *http.Request) (*http.Response, error) {
+		assert.Zero(t, len(req.Header.Values(routingTestTokenHeader)))
+		return routingTestResponse(req, 204, nil, ""), nil
+	})
+	_, _, err = other.Poll(t.Context(), 1)
+	require.NoError(t, err)
+}
+
+func TestPostResponseRoutingInFlightCorrection(t *testing.T) {
+	t.Parallel()
+	for _, newerPoll := range []bool{false, true} {
+		t.Run(fmt.Sprintf("newerPoll=%t", newerPoll), func(t *testing.T) {
+			t.Parallel()
+			var client *TunnelServiceClient
+			polls := 0
+			want := "plum"
+			client = newRoutingTestClient(t, "https://eu.api.openai.com", "tunnel", func(req *http.Request) (*http.Response, error) {
+				if req.Method == http.MethodPost {
+					return routingTestResponse(req, 200, http.Header{routingTestTokenHeader: {"plum"}}, ""), nil
+				}
+				polls++
+				if polls > 1 {
+					assert.True(t, req.Header.Get(routingTestTokenHeader) == want, "unexpected poll hint")
+					return routingTestResponse(req, 204, nil, ""), nil
+				}
+
+				// Complete the upload while this poll is waiting for its 409.
+				ctx := trackedUploadContext(t, client, "iris")
+				_, err := client.PostResponse(ctx, "req", types.NewNotificationAck(types.DefaultChannel, 200, nil))
+				require.NoError(t, err)
+				require.True(t, client.routing.snapshot().token == want)
+				if newerPoll {
+					_, _, err = client.Poll(t.Context(), 1)
+					require.NoError(t, err)
+				} else {
+					want = "sage"
+				}
+				return routingTestCorrection(req, "sage", 42), nil
+			})
+			_, _, err := client.Poll(t.Context(), 1)
+			require.Error(t, err)
+			require.Equal(t, !newerPoll, client.routing.known)
+			if !newerPoll {
+				require.EqualValues(t, 42, client.routing.revision)
+				require.Equal(t, 1, client.routing.corrections)
+			}
+			_, _, err = client.Poll(t.Context(), 1)
+			require.NoError(t, err)
+		})
+	}
+}
+
+func TestPostResponseRoutingInFlightPollSuccess(t *testing.T) {
+	t.Parallel()
+	for _, status := range []int{http.StatusNoContent, http.StatusOK} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			t.Parallel()
+			var client *TunnelServiceClient
+			polls := 0
+			client = newRoutingTestClient(t, "https://eu.api.openai.com", "tunnel", func(req *http.Request) (*http.Response, error) {
+				if req.Method == http.MethodPost {
+					return routingTestResponse(req, 200, http.Header{routingTestTokenHeader: {"willow"}}, ""), nil
+				}
+				polls++
+				switch polls {
+				case 1:
+					ctx := trackedUploadContext(t, client, "fern")
+					_, err := client.PostResponse(ctx, "req", types.NewNotificationAck(types.DefaultChannel, 200, nil))
+					require.NoError(t, err)
+					if status == http.StatusNoContent {
+						return routingTestResponse(req, status, nil, ""), nil
+					}
+					return routingTestResponse(req, status, http.Header{routingTestTokenHeader: {"cedar"}}, `{"commands":[]}`), nil
+				case 2:
+					return routingTestResponse(req, 503, nil, ""), nil
+				default:
+					assert.True(t, req.Header.Get(routingTestTokenHeader) == "willow", "lost the upload hint after one failure")
+					return routingTestResponse(req, 204, nil, ""), nil
+				}
+			})
+			client.routing.token = "alder"
+			client.routing.failures, client.routing.corrections = 2, 2
+			_, _, err := client.Poll(t.Context(), 1)
+			require.NoError(t, err)
+			assert.Zero(t, client.routing.failures)
+			assert.Zero(t, client.routing.corrections)
+			_, _, err = client.Poll(t.Context(), 1)
+			require.Error(t, err)
+			_, _, err = client.Poll(t.Context(), 1)
+			require.NoError(t, err)
+		})
+	}
+}
+
+func TestPollRoutingLateSuccessKeepsNewerPollEligible(t *testing.T) {
+	t.Parallel()
+	var s pollRoutingState
+	early := s.snapshot()
+	s.refreshRoutingHint(early, http.Header{routingTestTokenHeader: {"oak"}}, &commandRouting{state: &s})
+	later := s.snapshot()
+	s.refreshRoutingHint(early, nil, nil)
+	s.recordPollFailure(later, &wiretypes.RoutingCorrection{PolicyRevision: 42, ShardToken: "ash"}, false)
+	assert.EqualValues(t, 42, s.revision)
+}
+
+func TestPostResponseRoutingWithoutSourcePoll(t *testing.T) {
+	t.Parallel()
+	for _, corrections := range []int{1, maxRoutingFailures} {
+		t.Run(fmt.Sprintf("corrections=%d", corrections), func(t *testing.T) {
+			t.Parallel()
+			polls := 0
+			client := newRoutingTestClient(t, "https://eu.api.openai.com", "tunnel", func(req *http.Request) (*http.Response, error) {
+				if req.Method == http.MethodPost {
+					assert.True(t, req.Header.Get(routingTestTokenHeader) == "ivy")
+					return routingTestResponse(req, 200, http.Header{routingTestTokenHeader: {"elm"}}, ""), nil
+				}
+				polls++
+				if polls <= corrections {
+					return routingTestCorrection(req, "pine", 42), nil
+				}
+				if corrections == maxRoutingFailures {
+					assert.Zero(t, len(req.Header.Values(routingTestTokenHeader)))
+				} else {
+					assert.True(t, req.Header.Get(routingTestTokenHeader) == "pine")
+				}
+				return routingTestResponse(req, 204, nil, ""), nil
+			})
+			for range corrections {
+				_, _, err := client.Poll(t.Context(), 1)
+				require.Error(t, err)
+			}
+			ctx := tunnelctx.ContextWithShardToken(t.Context(), "ivy")
+			_, err := client.PostResponse(ctx, "req", types.NewNotificationAck(types.DefaultChannel, 200, nil))
+			require.NoError(t, err)
+			_, _, err = client.Poll(t.Context(), 1)
+			require.NoError(t, err)
 		})
 	}
 }

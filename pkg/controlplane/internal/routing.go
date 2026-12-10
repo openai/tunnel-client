@@ -26,17 +26,28 @@ func (e *pollingTransportError) Error() string {
 func (e *pollingTransportError) Unwrap() error { return e.cause }
 
 // pollRoutingState belongs to one immutable tunnel/endpoint client. A generation
-// fences all completed state-bearing results, including successful empty polls.
+// fences late results, including successful empty polls. A valid correction
+// can supersede intervening upload hints until another poll commits.
 // Keep the revision watermark through tokenless recovery to prevent rollback.
 type pollRoutingState struct {
-	mu            sync.Mutex
-	generation    uint64
-	token         string
-	revision      uint64
-	known         bool
-	acceptedToken string
-	failures      int
-	corrections   int
+	mu                sync.Mutex
+	generation        uint64
+	token             string
+	revision          uint64
+	known             bool
+	acceptedToken     string
+	failures          int
+	corrections       int
+	minPollGeneration uint64
+	// Commands from earlier polls may still upload, but cannot move the route.
+	minCommandGeneration uint64
+}
+
+type commandRoutingKey struct{}
+
+type commandRouting struct {
+	state      *pollRoutingState
+	generation uint64
 }
 
 type routingAttempt struct {
@@ -50,31 +61,54 @@ func (s *pollRoutingState) snapshot() routingAttempt {
 	return routingAttempt{generation: s.generation, token: s.token}
 }
 
-func (s *pollRoutingState) complete(attempt routingAttempt, correction *wiretypes.RoutingCorrection, success *http.Response, failedDestination bool) {
-	if correction == nil && success == nil && !failedDestination {
+// refreshRoutingHint handles successful polls (nil command) and uploads.
+// Only commands delivered by an eligible poll on this client can refresh it.
+func (s *pollRoutingState) refreshRoutingHint(attempt routingAttempt, header http.Header, command *commandRouting) {
+	hint := wiretypes.PollRoutingToken(header)
+	changed := hint != "" && hint != attempt.token
+	if command != nil && !changed {
 		return
 	}
-	var hint string
-	if success != nil {
-		if values := success.Header[wiretypes.ShardTokenHeader]; len(values) == 1 && values[0] != attempt.token {
-			hint = wiretypes.PollRoutingToken(success.Header)
-		}
-	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	source := attempt.generation
+	if command == nil {
+		if attempt.generation < s.minPollGeneration {
+			return
+		}
+		// An upload can supersede the poll's hint, but not its success.
+		// Fence only polls from this snapshot or earlier.
+		s.minPollGeneration = attempt.generation + 1
+		s.failures, s.corrections = 0, 0
+	} else {
+		if command.state != s || command.generation < s.minCommandGeneration {
+			return
+		}
+		source = command.generation
+	}
 	if attempt.generation != s.generation {
 		return
 	}
 	s.generation++
-	switch {
-	case success != nil:
-		s.failures, s.corrections = 0, 0
-		// Refresh only the outbound hint. Equal-revision corrections still
-		// compare against the last accepted correction token.
-		if hint != "" {
-			s.token = hint
-		}
-	case correction != nil:
+	if changed {
+		s.token, s.minCommandGeneration = hint, source
+	}
+}
+
+func (s *pollRoutingState) recordPollFailure(attempt routingAttempt, correction *wiretypes.RoutingCorrection, failedDestination bool) {
+	if correction == nil && !failedDestination {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	// Only a validated correction can supersede an upload hint.
+	if attempt.generation < s.minPollGeneration || (correction == nil && attempt.generation != s.generation) {
+		return
+	}
+	s.generation++
+	s.minPollGeneration = s.generation
+	if correction != nil {
 		s.failures = 0
 		s.corrections++
 		switch {
@@ -94,10 +128,14 @@ func (s *pollRoutingState) complete(attempt routingAttempt, correction *wiretype
 		if s.corrections >= maxRoutingFailures {
 			s.token, s.corrections = "", 0
 		}
-	case failedDestination && attempt.token != "":
+		if correction.PolicyRevision == s.revision || s.token == "" {
+			s.minCommandGeneration = s.generation
+		}
+	} else if attempt.token != "" {
 		s.failures++
 		if s.failures >= maxRoutingFailures {
 			s.token, s.failures = "", 0
+			s.minCommandGeneration = s.generation
 		}
 	}
 }

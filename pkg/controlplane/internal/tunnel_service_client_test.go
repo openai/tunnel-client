@@ -2,6 +2,7 @@ package internal
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
@@ -25,6 +26,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -1643,6 +1645,84 @@ func TestTunnelServiceClientPostResponsePropagatesShardToken(t *testing.T) {
 	}
 
 	assert.Equal(t, shardToken, seenShardToken, "expected X-Tunnel-Shard-Token header to propagate")
+}
+
+func TestPostResponseRoutingCompatibility(t *testing.T) {
+	t.Parallel()
+	for _, base := range []string{"/v1/tunnels", "/v2/tunnels"} {
+		for _, tc := range []struct {
+			name, command, initial, progress, final string
+		}{
+			{"legacy", "old/+=", "", "", ""},
+			{"poll-only", "other.+/=", "first~", "", ""},
+			{"refresh", strings.Repeat("x", wiretypes.MaxRoutingTokenBytes+1), "first~", "next/+=", "last.!"},
+		} {
+			t.Run(tc.name+base, func(t *testing.T) {
+				t.Parallel()
+				steps := []struct {
+					method, path, sent, hint string
+					payload                  wiretypes.ResponsePayloadType
+				}{
+					{"GET", "/poll", "", tc.initial, ""},
+					{"POST", "/response", tc.command, tc.progress, wiretypes.ResponsePayloadJSONRPCNotify},
+					{"GET", "/poll", cmp.Or(tc.progress, tc.initial), tc.progress, ""},
+					{"POST", "/response", tc.command, tc.final, wiretypes.ResponsePayloadJSONRPC},
+					{"GET", "/poll", cmp.Or(tc.final, tc.progress, tc.initial), "", ""},
+				}
+				var calls atomic.Int32
+				server := newHTTPTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					i := int(calls.Add(1)) - 1
+					if !assert.Less(t, i, len(steps)) {
+						w.WriteHeader(http.StatusBadRequest)
+						return
+					}
+					step := steps[i]
+					assert.Equal(t, step.method, r.Method)
+					assert.Equal(t, base+"/tunnel"+step.path, r.URL.Path)
+					values := r.Header.Values(wiretypes.ShardTokenHeader)
+					if step.sent == "" {
+						assert.Zero(t, len(values))
+					} else {
+						assert.True(t, len(values) == 1 && values[0] == step.sent, "wrong token at step %d", i+1)
+					}
+					if step.hint != "" {
+						w.Header().Set(wiretypes.ShardTokenHeader, step.hint)
+					}
+					switch {
+					case i == 0:
+						_, _ = io.WriteString(w, `{"commands":[{"request_id":"req","shard_token":"`+tc.command+`","command_type":"jsonrpc","jsonrpc":{"jsonrpc":"2.0","id":1,"method":"tools/list"}}]}`)
+					case step.payload != "":
+						var payload wiretypes.TunnelResponsePayload
+						assert.NoError(t, json.NewDecoder(r.Body).Decode(&payload))
+						assert.Equal(t, "req", payload.RequestID)
+						assert.Equal(t, step.payload, payload.ResponseType)
+						w.WriteHeader(http.StatusOK)
+					default:
+						w.WriteHeader(http.StatusNoContent)
+					}
+				}))
+				client, err := NewTunnelServiceClient(t.Context(), &config.ControlPlaneConfig{
+					BaseURL: mustParseURL(t, server.URL), TunnelBasePath: base, TunnelID: "tunnel", APIKey: "fixture-api-key",
+				}, nil, newDiscardLogger(), &config.LoggingConfig{}, testMeterProvider)
+				require.NoError(t, err)
+				commands, _, err := client.Poll(t.Context(), 1)
+				require.NoError(t, err)
+				require.Equal(t, 1, len(commands))
+				cmd := commands[0]
+				ctx := routingCommandContext(t, cmd)
+				for _, response := range []*types.TunnelResponse{
+					types.NewJSONRPCNotification(cmd.Channel(), json.RawMessage(`{"jsonrpc":"2.0","method":"notifications/progress"}`), http.StatusOK, nil),
+					types.NewTunnelResponse(cmd.Channel(), json.RawMessage(`{"jsonrpc":"2.0","id":1,"result":{}}`), http.StatusOK, nil),
+				} {
+					_, err := client.PostResponse(ctx, cmd.RequestID(), response)
+					require.NoError(t, err)
+					_, _, err = client.Poll(t.Context(), 1)
+					require.NoError(t, err)
+				}
+				require.Equal(t, len(steps), int(calls.Load()))
+			})
+		}
+	}
 }
 
 func TestTunnelServiceClientPostResponseRequiresShardToken(t *testing.T) {

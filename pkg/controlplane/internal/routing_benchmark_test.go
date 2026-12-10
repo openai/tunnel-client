@@ -24,31 +24,31 @@ func BenchmarkPollRouting(b *testing.B) {
 		{"Malformed", next + ","},
 	} {
 		b.Run(tc.name, func(b *testing.B) {
-			resp := &http.Response{Header: make(http.Header)}
+			header := make(http.Header)
 			if tc.token != "" {
-				resp.Header.Set(routingTestTokenHeader, tc.token)
+				header.Set(routingTestTokenHeader, tc.token)
 			}
 			var s pollRoutingState
 			b.ReportAllocs()
 			for b.Loop() {
 				s.token = current
-				s.complete(s.snapshot(), nil, resp, false)
+				s.refreshRoutingHint(s.snapshot(), header, nil)
 			}
 		})
 	}
 
 	b.Run("Concurrent", func(b *testing.B) {
 		// Alternate hints so the workers keep competing to refresh one cache.
-		responses := [2]*http.Response{
-			{Header: http.Header{routingTestTokenHeader: {next}}},
-			{Header: http.Header{routingTestTokenHeader: {current}}},
+		headers := [2]http.Header{
+			{routingTestTokenHeader: {next}},
+			{routingTestTokenHeader: {current}},
 		}
 		s := pollRoutingState{token: current}
 		b.ReportAllocs()
 		b.RunParallel(func(pb *testing.PB) {
 			for pb.Next() {
 				attempt := s.snapshot()
-				s.complete(attempt, nil, responses[attempt.generation%2], false)
+				s.refreshRoutingHint(attempt, headers[attempt.generation%2], nil)
 			}
 		})
 	})

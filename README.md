@@ -48,9 +48,9 @@ then read the onboarding guide below.
   common [`X-Tunnel-Client-Capabilities` header](docs/protocol.md#tunnel-client-capabilities).
 - **Upgrading for server-directed polling placement?** Read the
   [routing correction and activation notes](docs/routing-correction.md).
-  The client refreshes its polling token whenever a successful poll supplies
-  a new hint. Services can omit the hint. Corrections are enabled separately.
-  No configuration change is needed.
+  Successful polls and response uploads can refresh the polling hint.
+  Uploads always use the original command token. Services can omit the hint.
+  Corrections are enabled separately. No configuration change is needed.
 - **Using MCP timing or distributed tracing?** Read the
   [timing release and rollback guidance](docs/configuration.md#response-timing-compatibility).
   Trace forwarding is disabled by default; opt in with

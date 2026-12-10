@@ -342,6 +342,11 @@ func (p *mcpProcessor) Process(ctx context.Context, cmd controlplane.PolledComma
 		return fmt.Errorf("dispatcher processor: missing shard token for request %s", requestID)
 	}
 	ctx = tunnelctx.ContextWithShardToken(ctx, shardToken)
+	if provider, ok := cmd.(interface {
+		WithResponseRouting(context.Context) context.Context
+	}); ok {
+		ctx = provider.WithResponseRouting(ctx)
+	}
 	if sessionID, ok := cmd.SessionID(); ok {
 		ctx = tunnelctx.ContextWithSessionID(ctx, sessionID)
 	}

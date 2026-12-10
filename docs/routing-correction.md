@@ -62,8 +62,8 @@ Validation rules:
 - The replacement header is required exactly once. Its value is 1–4096 bytes of
   visible ASCII (`0x21`–`0x7e`) excluding comma. Whitespace, control characters,
   non-ASCII, comma-coalesced headers and empty/oversized tokens are rejected.
-  The same byte rules apply to successful poll hints. Command tokens keep
-  their existing semantics.
+  The same byte rules apply to hints on successful polls and accepted
+  response uploads. Command tokens keep their existing semantics.
 - `error.policy_revision` is required: a JSON integer from 0 through
   9007199254740991 inclusive. Strings, null, negatives, fractional or exponent
   notation, and overflow are invalid. Revisions form a monotonically increasing
@@ -81,8 +81,8 @@ Validation rules:
   conflicting copies cannot change cached state. Diagnostics do not echo the
   body, token or server-supplied message of a correction.
 
-Polling exchanges are excluded from raw HTTP dumps, including when unsafe raw
-logging is enabled, because both requests and responses can carry routing tokens.
+Polls and response uploads are excluded from raw HTTP dumps even when unsafe
+logging is enabled. Both directions can carry routing tokens.
 
 ## Polling state and recovery
 
@@ -119,11 +119,24 @@ failure counter. Authentication, rate-limit, malformed-correction and ordinary
 client errors do not cause token eviction. Tokenless failures remain unavailable
 under ordinary backoff. Recovery never recreates the tunnel.
 
-Every poll snapshots a generation. The first success, valid correction or
-destination failure to commit advances that generation atomically, even if a
-success carries no new token. Other responses from the same generation cannot
-overwrite a refresh or correction, or reset failure counters. Network I/O and
-header validation run outside the lock.
+Polls and uploads replace the cached hint only when a single valid header
+carries a different value. Both snapshot the client generation before sending.
+Retries of one upload keep its snapshot. If an upload changes the hint while
+a poll is in flight, the poll can still reset both recovery counters on success.
+Keep the newer upload hint and ignore destination failures for the old hint.
+A validated `409` still counts toward recovery and follows the policy revision
+rules. Once a poll result commits, ignore results from the same or earlier
+poll snapshots. Network I/O and header validation run outside the lock.
+
+Keep the delivering client and poll generation with each command. If either
+is missing or the client differs, send the upload as usual and ignore any
+routing hint in its response.
+
+A correction or tokenless recovery fences out refreshes from earlier
+commands, even when their uploads start later. A new poll hint or an upload
+refresh from a newer batch also fences out older batches. An unchanged poll between progress and
+completion still allows both uploads to refresh the hint. Uploads never reset
+poll failure counters or change the revision watermark or its accepted token.
 
 Poll redirects are rejected before another request is sent, including redirects
 to the same origin. No server-supplied URL is followed. EU bootstrap must be
@@ -135,7 +148,9 @@ unavailability, never permission to fall back to global infrastructure.
 Every response **and notification** echoes its command's original `shard_token`
 in `X-Tunnel-Shard-Token`, even after polling moves or clears its token. Command
 tokens retain their existing opaque semantics and are never validated as new
-placement tokens. The polling cache is not consulted by response delivery.
+placement tokens. Only the optional HTTP response header on an accepted
+`200` upload can refresh the polling hint. Never learn from the upload body,
+a redirect target or an error response.
 Existing response delivery retry rules remain unchanged; `wrong_cluster` adds
 no retry, queue migration, draining, replay of tool execution, or tunnel creation.
 
