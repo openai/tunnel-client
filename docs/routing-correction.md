@@ -138,10 +138,34 @@ refresh from a newer batch also fences out older batches. An unchanged poll betw
 completion still allows both uploads to refresh the hint. Uploads never reset
 poll failure counters or change the revision watermark or its accepted token.
 
-Poll redirects are rejected before another request is sent, including redirects
-to the same origin. No server-supplied URL is followed. EU bootstrap must be
-reachable through the configured EU endpoint; unavailable EU infrastructure is
-unavailability, never permission to fall back to global infrastructure.
+The client rejects redirects on polls and response uploads before sending a
+second request, even to the same origin. A redirect cannot acknowledge a
+progress notification or final response. EU bootstrap must be reachable
+through the configured EU endpoint. If that endpoint is unavailable, the
+client cannot fall back to global infrastructure.
+
+## Upgrading a gateway that redirects uploads
+
+With a static API key and no explicit residency, version 0.0.22 could follow
+an HTTP 307 or 308 on `POST /response` and deliver the body to another path
+on the same origin. Starting in 0.0.23, any redirect fails that upload.
+This keeps credentials, command tokens and response bodies out of redirected
+requests. Gateways that already serve both endpoints directly need no change.
+
+1. **Change the gateway first.** Serve the current poll and response paths
+   directly or rewrite them internally. If both paths must move, configure
+   the [runtime base path](configuration.md#other-control-plane-settings)
+   on 0.0.22 first. The setting affects both endpoints, so fix a response-only
+   redirect at the gateway. Preserve TLS, authentication and residency.
+2. **Verify delivery before rolling out.** Run a streaming test command on
+   the old client, then repeat on one upgraded client. For each command,
+   check the gateway logs for a direct poll returning 200 with work, a 200
+   for the progress POST and a 200 for the final POST. Confirm one tool
+   execution. A healthy poll alone does not establish delivery.
+3. **Stop if either upload redirects or fails.** Repair the route and test
+   with a fresh command before continuing. Keep the old and new paths serving
+   requests directly throughout the mixed-version and rollback window.
+   Retire the old path only after no active or rollback configuration uses it.
 
 ## Command tokens and operation execution
 

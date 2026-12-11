@@ -811,6 +811,10 @@ plugin installed by `tunnel-client codex plugin install`.
 - The client **long-polls** the OpenAI tunnel control plane over HTTPS:
   - `GET /v1/tunnels/{tunnel_id}/poll`
   - `POST /v1/tunnels/{tunnel_id}/response`
+- Configure gateways to serve both endpoints directly. The client rejects
+  redirects for polls, progress notifications and final responses, even
+  when the destination is on the same host. If your gateway redirects uploads,
+  [migrate the gateway before upgrading](docs/routing-correction.md#upgrading-a-gateway-that-redirects-uploads).
 - Older tunnel-client releases may still use the singular `/v1/tunnel/...`
   aliases. Tunnel-service keeps those aliases during migration; removing them,
   if ever desired, is a separate later cleanup after telemetry shows no

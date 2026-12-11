@@ -183,7 +183,6 @@ func NewTunnelServiceClient(ctx context.Context, cfg *runtimeconfig.ControlPlane
 	if cfg.TokenProvider != nil || cfg.Residency != "" {
 		// Do not attach a fresh bearer token to an HTTP redirect. Wrong-cluster
 		// responses use the tunnel routing protocol rather than HTTP redirects.
-		stopRedirect := func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 		client.client.CheckRedirect = stopRedirect
 		client.secretClient.CheckRedirect = stopRedirect
 	}
@@ -608,6 +607,16 @@ func buildControlPlaneHTTPTransportWithLogging(cfg *runtimeconfig.ControlPlaneCo
 	), nil
 }
 
+func stopRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+
+// Polls and uploads carry credentials and shard tokens. Stop before a second
+// dispatch, even on the same origin, without changing the shared metadata client.
+func (c *TunnelServiceClient) doWithoutRedirects(req *http.Request) (*http.Response, error) {
+	client := *c.client
+	client.CheckRedirect = stopRedirect
+	return client.Do(req)
+}
+
 // PostResponse acknowledges the provided request with the JSON-RPC response.
 func (c *TunnelServiceClient) PostResponse(ctx context.Context, requestID types.RequestID, response *types.TunnelResponse) (serviceRequestID types.TunnelServiceRequestID, returnErr error) {
 	c.deliveryHealth.Begin()
@@ -715,7 +724,7 @@ func (c *TunnelServiceClient) PostResponse(ctx context.Context, requestID types.
 
 		c.deliveryHealth.Attempt(attempt > 1)
 		finishAttemptTrace := tracing.StartUploadAttempt(ctx, attempt)
-		resp, err := c.client.Do(attemptReq)
+		resp, err := c.doWithoutRedirects(attemptReq)
 		if err != nil {
 			category, status := healthFailure(err)
 			if finishAttemptTrace != nil {
@@ -914,11 +923,7 @@ func (c *TunnelServiceClient) Poll(ctx context.Context, limit int) ([]controlpla
 		},
 	))
 
-	// Keep redirects scoped to polling and reject them before the auth transport
-	// can attach credentials or a routing token to a different destination.
-	pollClient := *c.client
-	pollClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	resp, err := pollClient.Do(req)
+	resp, err := c.doWithoutRedirects(req)
 	if err != nil {
 		if writtenAt := pollWrittenAt.Load(); writtenAt != nil {
 			_, receivedHeaders := receipt.value()

@@ -1165,6 +1165,52 @@ func trackedUploadContext(t *testing.T, client *TunnelServiceClient, token strin
 	return routingCommandContext(t, cmd)
 }
 
+func TestPostResponseRejectsRedirects(t *testing.T) {
+	t.Parallel()
+	for _, status := range []int{301, 302, 303, 307, 308} {
+		for _, location := range []string{"/other-path", "https://other.example/response"} {
+			t.Run(fmt.Sprintf("progress_%d_%s", status, location), func(t *testing.T) {
+				t.Parallel()
+				progress := types.NewJSONRPCNotification(types.DefaultChannel, json.RawMessage(`{"jsonrpc":"2.0","method":"notifications/progress"}`), 200, nil)
+				checkUploadRedirect(t, status, location, progress)
+			})
+			t.Run(fmt.Sprintf("final_%d_%s", status, location), func(t *testing.T) {
+				t.Parallel()
+				final := types.NewTunnelResponse(types.DefaultChannel, json.RawMessage(`{"jsonrpc":"2.0","id":1,"result":{}}`), 200, nil)
+				checkUploadRedirect(t, status, location, final)
+			})
+		}
+	}
+}
+
+func checkUploadRedirect(t *testing.T, status int, location string, response *types.TunnelResponse) {
+	t.Helper()
+	attempts := 0
+	client := newRoutingTestClient(t, "https://example.com", "tunnel", func(req *http.Request) (*http.Response, error) {
+		attempts++
+		if attempts > 1 {
+			// A successful redirect target must never count as delivery.
+			return routingTestResponse(req, http.StatusOK, nil, ""), nil
+		}
+		assert.Equal(t, http.MethodPost, req.Method)
+		assert.Equal(t, "https://example.com/v1/tunnels/tunnel/response", req.URL.String())
+		assert.Equal(t, "Bearer fixture-api-key", req.Header.Get("Authorization"))
+		assert.Equal(t, "command-token", req.Header.Get(routingTestTokenHeader))
+		return routingTestResponse(req, status, http.Header{
+			"Location":             {location},
+			routingTestTokenHeader: {"ignored"},
+		}, ""), nil
+	})
+	client.routing.token = "poll-hint"
+	ctx := trackedUploadContext(t, client, "command-token")
+	_, err := client.PostResponse(ctx, "req", response)
+	assert.Equal(t, 1, attempts, "a redirect must not cause another request")
+	statusErr, ok := errors.AsType[*APIStatusError](err)
+	require.True(t, ok, "expected the original redirect status, got %v", err)
+	assert.Equal(t, status, statusErr.StatusCode())
+	assertRoutingState(t, client, "poll-hint", nil)
+}
+
 func TestPostResponseRoutingHeadersAndRetries(t *testing.T) {
 	t.Parallel()
 	const command = "opaque command,with punctuation"
