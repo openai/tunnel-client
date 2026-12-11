@@ -10,7 +10,7 @@ routing and services that do not implement corrections keep working unchanged.
 Every supporting client advertises `wrong-cluster-v1` in the common
 [`X-Tunnel-Client-Capabilities` header](protocol.md#tunnel-client-capabilities)
 on all control-plane requests. The first poll is tokenless. A successful poll
-can supply the current placement so the next poll can skip routing discovery.
+supplies the current placement so the next poll can skip routing discovery.
 This example omits authentication and unrelated headers.
 
 ```http
@@ -26,8 +26,8 @@ X-Tunnel-Shard-Token: placement-a
 ```
 
 On any `204` or successfully decoded `200`, including `{"commands":[]}`, use
-the optional header to set or refresh the polling token. Preserve the value
-verbatim. The service controls renewal. The client checks only the header
+the fresh header to set or refresh the polling token. Preserve the value
+verbatim. Older services may omit it. The client checks only the header
 syntax and never decodes claims or compares expirations. Missing, repeated
 or malformed headers leave the poll successful and the token unchanged.
 Progress and final uploads always use the command's original `shard_token`.
@@ -172,7 +172,7 @@ requests. Gateways that already serve both endpoints directly need no change.
 Every response **and notification** echoes its command's original `shard_token`
 in `X-Tunnel-Shard-Token`, even after polling moves or clears its token. Command
 tokens retain their existing opaque semantics and are never validated as new
-placement tokens. Only the optional HTTP response header on an accepted
+placement tokens. Only the HTTP response header on an accepted
 `200` upload can refresh the polling hint. Never learn from the upload body,
 a redirect target or an error response.
 Existing response delivery retry rules remain unchanged; `wrong_cluster` adds

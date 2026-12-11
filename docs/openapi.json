@@ -972,8 +972,8 @@
             },
             "headers": {
               "X-Tunnel-Shard-Token": {
-                "required": false,
-                "description": "Optional opaque hint for subsequent polls on this tunnel and endpoint. Echo the value unchanged, with no prefix or whitespace. Use the original per-command shard_token for responses and notifications.",
+                "required": true,
+                "description": "Fresh routing hint. Clients may echo it unchanged on subsequent polls for the same tunnel and endpoint. Use the original per-command shard_token for responses and notifications.",
                 "schema": {
                   "type": "string",
                   "minLength": 1,
@@ -1008,8 +1008,8 @@
             "description": "No Content",
             "headers": {
               "X-Tunnel-Shard-Token": {
-                "required": false,
-                "description": "Optional opaque hint for subsequent polls on this tunnel and endpoint. Echo the value unchanged, with no prefix or whitespace. Use the original per-command shard_token for responses and notifications.",
+                "required": true,
+                "description": "Fresh routing hint. Clients may echo it unchanged on subsequent polls for the same tunnel and endpoint. Use the original per-command shard_token for responses and notifications.",
                 "schema": {
                   "type": "string",
                   "minLength": 1,
@@ -1295,7 +1295,7 @@
             "BearerAuth": []
           }
         ],
-        "description": "Long-poll for pending commands. A 204 response means the poll completed without commands; issue another poll. A 200 response contains every command the client must process. When present, response_timeout is a relative duration for the complete command lifecycle, anchored when the poll response is received. Supporting clients include wrong-cluster-v1 in the common X-Tunnel-Client-Capabilities set. Clients implementing only wrong-cluster-v1 update their polling token only on a validated 409 error.code=wrong_cluster and ignore successful-poll hints. Clients supporting successful-poll hints may reuse the optional 200 or 204 X-Tunnel-Shard-Token for later polls on the same tunnel, endpoint and residency. Routing corrections and hint issuance require separate server activation."
+        "description": "Long-poll for pending commands. A 204 response means the poll completed without commands; issue another poll. A 200 response contains every command the client must process. When present, response_timeout is a relative duration for the complete command lifecycle, anchored when the poll response is received. Supporting clients include wrong-cluster-v1 in the common X-Tunnel-Client-Capabilities set. Clients implementing only wrong-cluster-v1 update their polling token only on a validated 409 error.code=wrong_cluster and ignore successful-poll hints. Each 200 or 204 returns a fresh X-Tunnel-Shard-Token. Clients may reuse it for later polls on the same tunnel, endpoint and residency. Routing corrections require separate server activation."
       }
     },
     "/v1/tunnels/{tunnel_id}/response": {
@@ -1431,6 +1431,16 @@
               }
             },
             "headers": {
+              "X-Tunnel-Shard-Token": {
+                "required": true,
+                "description": "Fresh routing hint. Clients may echo it unchanged on subsequent polls for the same tunnel and endpoint. Use the original per-command shard_token for responses and notifications.",
+                "schema": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4096,
+                  "pattern": "^[\\x21-\\x2b\\x2d-\\x7e]+$"
+                }
+              },
               "Tunnel-Supported-Protocol-Versions": {
                 "description": "Supported tunnel wire profiles, oldest first. This advertisement does not negotiate or select a protocol for the request.",
                 "schema": {

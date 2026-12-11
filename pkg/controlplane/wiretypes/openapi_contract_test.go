@@ -289,12 +289,18 @@ func TestOpenAPIPollRoutingCorrectionContract(t *testing.T) {
 		t.Fatal("correction must require the replacement token header")
 	}
 	pollSchema := mustMap(t, token["schema"], "poll.token.schema")
-	for _, status := range []string{"200", "204"} {
-		success := mustMap(t, responses[status], "poll.responses."+status)
-		hints := mustMap(t, success["headers"], "poll.headers")
-		hint := mustMap(t, hints["X-Tunnel-Shard-Token"], "poll.hint")
-		if hint["required"] == true || !reflect.DeepEqual(pollSchema, hint["schema"]) {
-			t.Fatalf("poll %s must advertise an optional hint accepted on the next poll", status)
+	upload := operation(t, spec, "/v1/tunnels/{tunnel_id}/response", "post")
+	uploadResponses := mustMap(t, upload["responses"], "upload.responses")
+	for name, response := range map[string]any{
+		"poll 200":   responses["200"],
+		"poll 204":   responses["204"],
+		"upload 200": uploadResponses["200"],
+	} {
+		success := mustMap(t, response, name)
+		hints := mustMap(t, success["headers"], name+".headers")
+		hint := mustMap(t, hints["X-Tunnel-Shard-Token"], name+".hint")
+		if hint["required"] != true || !reflect.DeepEqual(pollSchema, hint["schema"]) {
+			t.Fatalf("%s must return a routing hint accepted on the next poll", name)
 		}
 	}
 	tokenSchema := mustMap(t, replacement["schema"], "correction.token.schema")

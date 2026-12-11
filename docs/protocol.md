@@ -344,11 +344,12 @@ client must not assume the requested duration is exact.
 `limit` controls only the requested poll batch size. It is not an execution
 concurrency limit; each client chooses its own bounded concurrency.
 
-Start polling without `X-Tunnel-Shard-Token`. On any `204` or successfully
-decoded `200`, a valid value of this header replaces the in-memory polling
+Start polling without `X-Tunnel-Shard-Token`. The service returns a fresh
+header on every `204` and `200`. On a `204` or successfully decoded `200`,
+a valid value of this header replaces the in-memory polling
 hint for the exact tunnel ID, endpoint and residency. Echo the opaque value
 unchanged on subsequent polls. Missing, repeated or malformed headers leave
-the cached hint unchanged. The service decides when to renew a hint.
+the cached hint unchanged. Older services may omit the header.
 
 On a validated `409 wrong_cluster` correction, apply the correction and
 retry after backoff. Repeated corrections or destination failures can
@@ -514,7 +515,7 @@ every progress notification, completion and retry, even when another command
 refreshes routing. Never substitute a polling hint for a missing command token.
 `X-Client-Request-Id` is optional diagnostic correlation when the client has one.
 
-An HTTP `200` from `POST /response` may carry one `X-Tunnel-Shard-Token` in
+An HTTP `200` from `POST /response` carries one fresh `X-Tunnel-Shard-Token` in
 its **response headers**. Only learn a hint for a command tied to an eligible
 poll on this client. Apply the [poll hint rules](routing-correction.md) for
 subsequent polls. Ignore headers on other statuses, including `404`. A missing,
