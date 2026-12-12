@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -22,6 +21,7 @@ import (
 
 	"github.com/openai/tunnel-client/pkg/controlplane"
 	"github.com/openai/tunnel-client/pkg/runtimeconfig"
+	"github.com/openai/tunnel-client/testsupport/mockcloudflared"
 )
 
 func TestBundledManifestPinsProxyBuiltModule(t *testing.T) {
@@ -503,7 +503,7 @@ func TestCloudflaredHelperProcess(t *testing.T) {
 		os.Exit(23)
 	}
 
-	listener, err := net.Listen("tcp", metricsAddr)
+	listener, err := mockcloudflared.MetricsListener(metricsAddr)
 	if err != nil {
 		_, _ = fmt.Fprintln(os.Stderr, err.Error())
 		os.Exit(2)

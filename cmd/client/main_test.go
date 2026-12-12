@@ -46,6 +46,7 @@ import (
 	"github.com/openai/tunnel-client/pkg/metrics"
 	"github.com/openai/tunnel-client/pkg/runtimeharpoon/hostbus"
 	"github.com/openai/tunnel-client/pkg/types"
+	"github.com/openai/tunnel-client/testsupport/mockcloudflared"
 )
 
 func TestRunStartupDiagnostics(t *testing.T) {
@@ -831,7 +832,7 @@ func TestDelayedCloudflaredHelper(t *testing.T) {
 		}
 	}
 
-	listener, err := net.Listen("tcp", metricsAddr)
+	listener, err := mockcloudflared.MetricsListener(metricsAddr)
 	if err != nil {
 		_, _ = fmt.Fprintln(os.Stderr, err.Error())
 		os.Exit(2)

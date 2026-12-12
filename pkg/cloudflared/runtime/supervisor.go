@@ -138,7 +138,33 @@ func (s *Supervisor) Start(ctx context.Context) error {
 		s.state.setNotReady(err.Error())
 		return err
 	}
-	metricsAddr, err := reserveLoopbackAddr()
+	if err := s.startChild(ctx, path, token); err != nil {
+		return err
+	}
+
+	readyCtx, cancel := context.WithTimeout(ctx, s.cfg.ReadyTimeout)
+	defer cancel()
+	if err := s.waitUntilReady(readyCtx); err != nil {
+		stopCtx, stopCancel := context.WithTimeout(context.Background(), shutdownGracePeriod)
+		defer stopCancel()
+		_ = s.Stop(stopCtx)
+		return err
+	}
+
+	if !s.markReadyIfRunning() {
+		return fmt.Errorf("cloudflared: process exited before readiness: %s", s.waitErrorString())
+	}
+	s.logger.InfoContext(ctx, "bundled cloudflared ready", slog.String("version", BundledVersion()))
+	monitorCtx, monitorCancel := context.WithCancel(context.Background())
+	s.mu.Lock()
+	s.monitorCancel = monitorCancel
+	s.mu.Unlock()
+	go s.monitorReadiness(monitorCtx)
+	return nil
+}
+
+func (s *Supervisor) startChild(ctx context.Context, path, token string) error {
+	metricsAddr, metricsFile, err := reserveMetricsListener()
 	if err != nil {
 		s.state.setNotReady("cloudflared readiness endpoint unavailable")
 		return fmt.Errorf("cloudflared: reserve readiness address: %w", err)
@@ -147,6 +173,13 @@ func (s *Supervisor) Start(ctx context.Context) error {
 	cmd := s.newCommand(path, "tunnel", "--no-autoupdate", "--metrics", metricsAddr, "run")
 	configureChildProcess(cmd)
 	cmd.Env = cloudflaredEnvironment(cmd.Environ(), token)
+	if metricsFile != nil {
+		defer func() { _ = metricsFile.Close() }()
+		// The pinned cloudflared uses gracenet, which matches --metrics to
+		// the inherited listener beginning at descriptor 3.
+		cmd.ExtraFiles = []*os.File{metricsFile}
+		cmd.Env = append(cmd.Env, "LISTEN_FDS=1")
+	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return fmt.Errorf("cloudflared: stdout pipe: %w", err)
@@ -189,25 +222,6 @@ func (s *Supervisor) Start(ctx context.Context) error {
 	go s.consumeOutput(stdout, "stdout", token)
 	go s.consumeOutput(stderr, "stderr", token)
 	go s.waitForExit()
-
-	readyCtx, cancel := context.WithTimeout(ctx, s.cfg.ReadyTimeout)
-	defer cancel()
-	if err := s.waitUntilReady(readyCtx); err != nil {
-		stopCtx, stopCancel := context.WithTimeout(context.Background(), shutdownGracePeriod)
-		defer stopCancel()
-		_ = s.Stop(stopCtx)
-		return err
-	}
-
-	if !s.markReadyIfRunning() {
-		return fmt.Errorf("cloudflared: process exited before readiness: %s", s.waitErrorString())
-	}
-	s.logger.InfoContext(ctx, "bundled cloudflared ready", slog.String("version", BundledVersion()))
-	monitorCtx, monitorCancel := context.WithCancel(context.Background())
-	s.mu.Lock()
-	s.monitorCancel = monitorCancel
-	s.mu.Unlock()
-	go s.monitorReadiness(monitorCtx)
 	return nil
 }
 
@@ -485,16 +499,22 @@ func executableName() string {
 	return "cloudflared"
 }
 
-func reserveLoopbackAddr() (string, error) {
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+// Keep the loopback port bound across exec so a concurrent companion cannot
+// claim it between address selection and the child's first readiness probe.
+func reserveMetricsListener() (string, *os.File, error) {
+	listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	addr := listener.Addr().String()
-	if err := listener.Close(); err != nil {
-		return "", err
+	if runtime.GOOS == "windows" {
+		// exec.Cmd.ExtraFiles is unsupported on Windows. Keep the existing
+		// address-only handoff there.
+		return addr, nil, listener.Close()
 	}
-	return addr, nil
+	defer func() { _ = listener.Close() }()
+	file, err := listener.File()
+	return addr, file, err
 }
 
 func cloudflaredEnvironment(environ []string, token string) []string {

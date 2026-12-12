@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"maps"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -25,6 +24,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/openai/tunnel-client/pkg/controlplane/wiretypes"
+	"github.com/openai/tunnel-client/testsupport/mockcloudflared"
 	"github.com/openai/tunnel-client/testsupport/mockmcpserver"
 	"github.com/openai/tunnel-client/testsupport/mocktunnelservice"
 )
@@ -1440,7 +1440,7 @@ func TestRuntimeCloudflaredHelperProcess(t *testing.T) {
 		_, _ = fmt.Fprintln(os.Stderr, "missing --metrics")
 		os.Exit(2)
 	}
-	listener, err := net.Listen("tcp", metricsAddr)
+	listener, err := mockcloudflared.MetricsListener(metricsAddr)
 	if err != nil {
 		_, _ = fmt.Fprintln(os.Stderr, err.Error())
 		os.Exit(2)
