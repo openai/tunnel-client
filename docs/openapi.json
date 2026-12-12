@@ -1249,12 +1249,24 @@
             }
           },
           "503": {
-            "description": "Retryable service unavailability; optional Retry-After.",
+            "description": "Retryable service unavailability. When routing placement is unavailable, the poll does not reach the queue. Queue transport errors may also return 503; Retry-After and Cache-Control depend on the cause.",
+            "x-tunnel-error-codes": [
+              "tunnel_transport_unavailable"
+            ],
             "headers": {
-              "Retry-After": {
+              "Cache-Control": {
+                "description": "Routing placement errors must not be cached.",
                 "schema": {
                   "type": "string"
-                }
+                },
+                "example": "no-store"
+              },
+              "Retry-After": {
+                "description": "Wait at least this many seconds before retrying a routing placement error.",
+                "schema": {
+                  "type": "string"
+                },
+                "example": "1"
               },
               "Tunnel-Supported-Protocol-Versions": {
                 "description": "Supported tunnel wire profiles, oldest first. This advertisement does not negotiate or select a protocol for the request.",
@@ -1278,9 +1290,6 @@
                 "example": "2026-08-25"
               }
             },
-            "x-tunnel-error-codes": [
-              "tunnel_transport_unavailable"
-            ],
             "content": {
               "application/json": {
                 "schema": {
