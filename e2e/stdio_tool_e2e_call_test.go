@@ -184,6 +184,37 @@ func TestHarnessStdioInitializationGuardSupportsInitializedNotificationShim(t *t
 	}, "initialize\nnotifications/initialized\ntools/call\n")
 }
 
+func TestHarnessStdioSharedChildReinitialize(t *testing.T) {
+	t.Parallel()
+
+	const handshake = "initialize\nnotifications/initialized\n"
+	for _, tc := range []struct {
+		name       string
+		shim       bool
+		wantStatus int
+		wantWrites string
+	}{
+		{"caller_notification", false, http.StatusConflict, handshake + "tools/call\n" + handshake + "tools/call\n"},
+		{"shim_notification", true, http.StatusOK, handshake + "tools/call\n" + handshake + "tools/call\ntools/call\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			// Interleave A's call between B's initialize response and notification.
+			// With the shim only the injected notification should reach the child.
+			runStdioInitializationGuardScenario(t, tc.shim, true, []mocktunnelservice.CommandResponse{
+				stdioGuardInitializeCommand(t),
+				stdioGuardInitializedCommand(t),
+				stdioGuardToolCommand(t, "a-ready", false, http.StatusOK),
+				stdioGuardInitializeCommand(t),
+				stdioGuardToolCommand(t, "a-during-b-handshake", false, tc.wantStatus),
+				stdioGuardInitializedCommand(t),
+				stdioGuardToolCommand(t, "a-after-b-handshake", false, http.StatusOK),
+			}, tc.wantWrites)
+		})
+	}
+}
+
 func TestHarnessStdioInitializationGuardForwardsSelfContainedRequests(t *testing.T) {
 	t.Parallel()
 

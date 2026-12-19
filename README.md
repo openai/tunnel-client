@@ -387,12 +387,29 @@ That setting restores nonzero client exit on these failures; intentional
 shutdown still exits successfully. Remove the new flag or YAML key before
 downgrading to a version that does not recognize it.
 
-Stdio initialization is checked automatically. Legacy calls require a successful
-`initialize` exchange followed by `notifications/initialized`; premature calls
-return `mcp_initialization_required` immediately. Self-contained MCP requests
+**Shared stdio initialization.** Legacy callers on the same channel share one
+child. Each forwarded legacy `initialize` starts a new handshake, even with
+the same protocol version. If caller B initializes after caller A is ready, A's
+`tools/list` or `tools/call` can return HTTP 409 / JSON-RPC `-32002`
+(`origin: tunnel-client`, `error_type: mcp_initialization_required`) before
+reaching the child. Coordinate callers so they wait for a successful
+`initialize` response and delivery of
+`notifications/initialized` before sending or retrying tool requests.
+
+If your server and callers support automatic notification, set
+`MCP_STDIO_SEND_INITIALIZED_NOTIFICATION=true`. This
+[optional setting](docs/configuration.md#mcp-server) is off by default.
+After a successful legacy `initialize`, the client sends
+the notification before admitting the next command and suppresses a later
+duplicate. Callers still share state and must start a new handshake after
+an initialization failure or child replacement. Self-contained MCP requests
 using protocol version `2026-07-28` or later pass through without a handshake.
-The caller owns initialization, including after child replacement. See
-[configuration](docs/configuration.md#mcp-server) for lifecycle behavior.
+
+To diagnose a 409, record UTC timestamps, method order, response codes and
+the notification setting. On the main channel, compare `child_generation`
+and `initialize_epoch` in [`/health/mcp`](docs/health.md). A higher epoch on
+the same child shows another `initialize` was forwarded. Check notification
+delivery separately, even if `initialize.ok` is true. Omit payloads and credentials.
 
 If you need the tunnel id or runtime/admin keys first, open the matching URL
 above before running `init`. If your rollout has self-serve tunnel access,
