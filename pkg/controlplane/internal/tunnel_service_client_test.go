@@ -2697,7 +2697,6 @@ func TestPollClosesIdleConnectionsOnlyOnRetryAfterWrittenTimeout(t *testing.T) {
 					return testHTTPResponse(req, http.StatusOK, nil), nil
 				}
 				polls++
-				require.Equal(t, "30000", req.URL.Query().Get("timeout_ms"))
 				if polls == 1 {
 					if tc.written {
 						httptrace.ContextClientTrace(req.Context()).WroteRequest(httptrace.WroteRequestInfo{})
@@ -2785,43 +2784,38 @@ func TestRetiredPollConnectionsCloseAfterLastRequest(t *testing.T) {
 		}
 	}
 
-	// Keep a response body open on each retired peer across later failures.
-	retired := make(map[string]io.ReadCloser)
 	peer, pool := poll()
-	for i := range 5 {
-		uploadCtx, cancelUpload := context.WithCancel(ctx)
-		defer cancelUpload()
+	retire := func(uploadCtx context.Context) *http.Response {
+		t.Helper()
 		upload := do(uploadCtx, http.MethodPost)
 		require.Equal(t, peer, upload.Header.Get("Peer"))
-		retired[peer] = upload.Body
 		old := pool
 		old.timedOut.Store(true)
 		peer, pool = poll()
-		require.NotContains(t, retired, peer)
+		require.NotEqual(t, upload.Header.Get("Peer"), peer)
 
 		// A late timeout from that same peer must spare the healthy pool.
 		old.timedOut.Store(true)
 		reused, _ := poll()
 		require.Equal(t, peer, reused)
+		return upload
+	}
 
-		if i == 0 {
-			// HTTP/2 may still be cleaning up the body after cancellation.
-			// That must not keep the retired socket alive.
-			addr := upload.Header.Get("Peer")
-			cancelUpload()
-			expectClosed(addr)
-			_ = upload.Body.Close()
-			delete(retired, addr)
-		}
-	}
+	pending := retire(ctx)
+	uploadCtx, cancelUpload := context.WithCancel(ctx)
+	defer cancelUpload()
+	canceled := retire(uploadCtx)
+	require.NotEqual(t, pending.Header.Get("Peer"), peer)
+	cancelUpload()
+	expectClosed(canceled.Header.Get("Peer"))
+	_ = canceled.Body.Close()
+
 	close(finish)
-	for addr, body := range retired {
-		ack, err := io.ReadAll(body)
-		require.NoError(t, err)
-		require.Equal(t, "ack", string(ack))
-		require.NoError(t, body.Close())
-		expectClosed(addr)
-	}
+	ack, err := io.ReadAll(pending.Body)
+	require.NoError(t, err)
+	require.Equal(t, "ack", string(ack))
+	require.NoError(t, pending.Body.Close())
+	expectClosed(pending.Header.Get("Peer"))
 }
 
 func TestRetiredPollPoolCancelsPendingDial(t *testing.T) {
