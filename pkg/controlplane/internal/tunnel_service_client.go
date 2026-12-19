@@ -73,6 +73,7 @@ type TunnelServiceClient struct {
 	usesProxy                      bool
 	learnedProxyPollTimeout        atomic.Int64
 	initialPollStarted             atomic.Bool
+	closeIdleBeforePoll            atomic.Bool
 	pollChannels                   []types.Channel
 	pollChannelsConfigured         bool
 	now                            func() time.Time
@@ -526,28 +527,28 @@ func newSecretAPIStatusError(prefix string, resp *http.Response, now time.Time) 
 }
 
 func buildControlPlaneHTTPTransport(cfg *runtimeconfig.ControlPlaneConfig, tlsBundle *tlsconfig.Bundle, logger *slog.Logger, loggingCfg *runtimeconfig.LoggingConfig, meterProvider otelmetric.MeterProvider) (http.RoundTripper, error) {
-	return buildControlPlaneHTTPTransportWithLogging(
+	return buildControlPlaneTransport(
 		cfg,
 		tlsBundle,
 		logger,
 		loggingCfg,
 		meterProvider,
-		true,
+		false,
 	)
 }
 
 func buildSecretControlPlaneHTTPTransport(cfg *runtimeconfig.ControlPlaneConfig, tlsBundle *tlsconfig.Bundle, logger *slog.Logger, meterProvider otelmetric.MeterProvider) (http.RoundTripper, error) {
-	return buildControlPlaneHTTPTransportWithLogging(
+	return buildControlPlaneTransport(
 		cfg,
 		tlsBundle,
 		logger,
 		nil,
 		meterProvider,
-		false,
+		true,
 	)
 }
 
-func buildControlPlaneHTTPTransportWithLogging(cfg *runtimeconfig.ControlPlaneConfig, tlsBundle *tlsconfig.Bundle, logger *slog.Logger, loggingCfg *runtimeconfig.LoggingConfig, meterProvider otelmetric.MeterProvider, includeRawHTTPLogging bool) (http.RoundTripper, error) {
+func buildControlPlaneTransport(cfg *runtimeconfig.ControlPlaneConfig, tlsBundle *tlsconfig.Bundle, logger *slog.Logger, loggingCfg *runtimeconfig.LoggingConfig, meterProvider otelmetric.MeterProvider, secret bool) (http.RoundTripper, error) {
 	// Order matters (outermost to innermost):
 	//   1. Control-plane round tripper applies auth headers before anything else.
 	//   2. Optional logging wraps otel instrumentation so dumps include the final headers.
@@ -578,6 +579,16 @@ func buildControlPlaneHTTPTransportWithLogging(cfg *runtimeconfig.ControlPlaneCo
 	if err != nil {
 		return nil, fmt.Errorf("controlplane client: %w", err)
 	}
+	var pool idleConnectionCloser
+	if owned, ok := base.(*http.Transport); ok {
+		pool = owned
+		// Leave connection lifetimes to caller-supplied TLS dialers and
+		// protocol handlers. The secret client never polls.
+		if !secret && owned.DialTLSContext == nil && owned.DialTLS == nil && len(owned.TLSNextProto) == 0 {
+			recovering := newRecoveringTransport(owned)
+			base, pool = recovering, recovering
+		}
+	}
 	base = newResponseReceiptRoundTripper(base)
 	base = tcmetrics.WithHTTPClientMetricAttributes(base)
 	instrumentationOptions := []otelhttp.Option{otelhttp.WithMeterProvider(meterProvider)}
@@ -591,11 +602,11 @@ func buildControlPlaneHTTPTransportWithLogging(cfg *runtimeconfig.ControlPlaneCo
 	// A poll body can contain rich-header credentials, and the response body
 	// can contain results from the same invocation. Exclude both directions
 	// from raw capture even when the operator enables unsafe HTTP debugging.
-	if includeRawHTTPLogging && !cfg.SuppressRawHTTPLogging && cfg.TokenProvider == nil {
+	if !secret && !cfg.SuppressRawHTTPLogging && cfg.TokenProvider == nil {
 		base = tclog.NewRoundTripper(base, logger, loggingCfg, tclog.ComponentControlPlane)
 	}
 
-	return newControlPlaneRoundTripper(
+	transport := newControlPlaneRoundTripper(
 		base,
 		cfg.BearerToken,
 		version.UserAgent,
@@ -604,7 +615,9 @@ func buildControlPlaneHTTPTransportWithLogging(cfg *runtimeconfig.ControlPlaneCo
 		extraHeaders,
 		logger,
 		cfg.TraceContextEnabled,
-	), nil
+	)
+	transport.pool = pool
+	return transport, nil
 }
 
 func stopRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
@@ -874,6 +887,9 @@ func (c *TunnelServiceClient) Poll(ctx context.Context, limit int) ([]controlpla
 	if err := ctx.Err(); err != nil {
 		return nil, "", err
 	}
+	if c.closeIdleBeforePoll.Swap(false) {
+		c.client.CloseIdleConnections()
+	}
 	attempt := c.routing.snapshot()
 
 	// Keep any learned proxy-specific deadline scoped to polls. The shared HTTP
@@ -927,6 +943,13 @@ func (c *TunnelServiceClient) Poll(ctx context.Context, limit int) ([]controlpla
 	if err != nil {
 		if writtenAt := pollWrittenAt.Load(); writtenAt != nil {
 			_, receivedHeaders := receipt.value()
+			if !receivedHeaders && errors.Is(err, context.DeadlineExceeded) {
+				if receipt.pool != nil {
+					receipt.pool.timedOut.Store(true)
+				} else {
+					c.closeIdleBeforePoll.Store(true)
+				}
+			}
 			c.maybeLearnProxyPollTimeout(
 				ctx,
 				pollCtx,

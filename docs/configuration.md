@@ -537,8 +537,14 @@ endpoints must still match the selected residency.
   - Behavior: tunnel-client adds this to the configured or proxy-learned wait
     when setting the HTTP/context deadline, including on the first poll attempt,
     so a normal `204 No Content` empty poll can complete without being classified
-    as a client timeout. Test profiles
-    can override it with a smaller millisecond duration such as `500ms`.
+    as a client timeout. Test profiles can override it with a smaller
+    millisecond duration such as `500ms`.
+  - If a sent poll times out before response headers arrive, the runtime
+    uses a fresh connection for the next poll after the usual backoff.
+    Uploads already in progress can finish on their original connections
+    within their existing deadlines. SDK applications that supply their own
+    HTTP transport, TLS dialer, or protocol handler retain control of their
+    connections.
 - **Poll channels (optional)**
   - Flag (repeatable): `--control-plane.poll-channel=main`
   - Env: `CONTROL_PLANE_POLL_CHANNELS=main,harpoon`

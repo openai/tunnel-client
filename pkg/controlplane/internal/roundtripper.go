@@ -3,10 +3,13 @@ package internal
 import (
 	"context"
 	"fmt"
+	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/openai/tunnel-client/pkg/clientcapabilities"
@@ -29,6 +32,7 @@ type responseReceiptRecorder struct {
 	now        func() time.Time
 	receivedAt time.Time
 	recorded   bool
+	pool       *connectionPool
 }
 
 func newResponseReceiptRecorder(now func() time.Time) *responseReceiptRecorder {
@@ -72,8 +76,141 @@ func (r *responseReceiptRoundTripper) RoundTrip(req *http.Request) (*http.Respon
 	return resp, err
 }
 
+// A timed-out HTTP/2 stream can share a connection with an active upload.
+// Move new traffic off that pool on the next poll and let its users finish.
+type recoveringTransport struct {
+	template *http.Transport
+	mu       sync.Mutex
+	current  *connectionPool
+}
+
+type connectionPool struct {
+	transport *http.Transport
+	timedOut  atomic.Bool
+	refs      atomic.Int64 // one while current, one per outstanding request
+	close     context.CancelFunc
+}
+
+func newRecoveringTransport(template *http.Transport) *recoveringTransport {
+	return &recoveringTransport{template: template, current: newConnectionPool(template)}
+}
+
+// HTTP/2 stream cleanup can outlive RoundTrip and Body.Close. Tie the
+// underlying sockets to the pool so even a pending reset or a late dial
+// cannot keep a drained pool alive indefinitely.
+func newConnectionPool(template *http.Transport) *connectionPool {
+	tr := template.Clone()
+	lifetime, closePool := context.WithCancel(context.Background())
+	dial := template.DialContext
+	if dial == nil {
+		dial = (&net.Dialer{}).DialContext
+		if template.Dial != nil {
+			dial = func(_ context.Context, network, addr string) (net.Conn, error) {
+				return template.Dial(network, addr)
+			}
+		}
+	}
+	tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		conn, err := dial(ctx, network, addr)
+		if err != nil || conn == nil {
+			return conn, err
+		}
+		stop := context.AfterFunc(lifetime, func() { _ = conn.Close() })
+		return &poolConn{conn, stop}, nil
+	}
+	p := &connectionPool{transport: tr, close: closePool}
+	p.refs.Store(1)
+	return p
+}
+
+func (p *connectionPool) release() {
+	if p.refs.Add(-1) == 0 {
+		p.close()
+		// Cancel unused dials, which have no poolConn to close yet.
+		p.transport.CloseIdleConnections()
+	}
+}
+
+type poolConn struct {
+	net.Conn
+	stop func() bool
+}
+
+func (c *poolConn) Close() error {
+	c.stop()
+	return c.Conn.Close()
+}
+
+func (r *recoveringTransport) acquire(poll *responseReceiptRecorder) *connectionPool {
+	r.mu.Lock()
+	old := r.current
+	if poll != nil {
+		if old.timedOut.Load() {
+			r.current = newConnectionPool(r.template)
+		}
+		// Record the pool used by this attempt. A late timeout on a retired
+		// pool must leave the current pool alone.
+		poll.pool = r.current
+	}
+	p := r.current
+	p.refs.Add(1)
+	r.mu.Unlock()
+
+	if p != old {
+		old.release()
+	}
+	return p
+}
+
+func (r *recoveringTransport) CloseIdleConnections() {
+	r.mu.Lock()
+	p := r.current
+	r.mu.Unlock()
+	p.transport.CloseIdleConnections()
+}
+
+func (r *recoveringTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	poll, _ := req.Context().Value(responseReceiptRecorderContextKey{}).(*responseReceiptRecorder)
+	p := r.acquire(poll)
+	// A canceled request no longer needs the socket, even if HTTP/2 is
+	// still blocked writing a reset or returning flow control in Body.Close.
+	stop := context.AfterFunc(req.Context(), p.release)
+	release := func() {
+		if stop() {
+			p.release()
+		}
+	}
+	resp, err := p.transport.RoundTrip(req)
+	if p.refs.Load() == 0 {
+		// Cancellation drained the pool before RoundTrip returned.
+		// Cancel any dial that still had a waiter at the first close.
+		p.transport.CloseIdleConnections()
+	}
+	if err != nil {
+		release()
+		return resp, err
+	}
+	resp.Body = &poolBody{ReadCloser: resp.Body, release: release}
+	return resp, nil
+}
+
+type poolBody struct {
+	io.ReadCloser
+	release func()
+}
+
+func (b *poolBody) Close() error {
+	defer b.release()
+	return b.ReadCloser.Close()
+}
+
+type idleConnectionCloser interface {
+	CloseIdleConnections()
+}
+
 type controlPlaneRoundTripper struct {
 	base                http.RoundTripper
+	pool                idleConnectionCloser
 	bearerToken         func(context.Context) (string, error)
 	userAgent           string
 	organizationID      string
@@ -84,7 +221,7 @@ type controlPlaneRoundTripper struct {
 	dnsDiagnosticOnce   sync.Once
 }
 
-func newControlPlaneRoundTripper(base http.RoundTripper, bearerToken func(context.Context) (string, error), userAgent, organizationID string, mcpServerInfo func() (string, error), extraHeaders map[string]string, logger *slog.Logger, tracingEnabled ...bool) http.RoundTripper {
+func newControlPlaneRoundTripper(base http.RoundTripper, bearerToken func(context.Context) (string, error), userAgent, organizationID string, mcpServerInfo func() (string, error), extraHeaders map[string]string, logger *slog.Logger, tracingEnabled ...bool) *controlPlaneRoundTripper {
 	if base == nil {
 		base = tctransport.CloneDefault()
 	}
@@ -100,6 +237,12 @@ func newControlPlaneRoundTripper(base http.RoundTripper, bearerToken func(contex
 		extraHeaders:        extraHeaders,
 		logger:              logger,
 		traceContextEnabled: len(tracingEnabled) > 0 && tracingEnabled[0],
+	}
+}
+
+func (c *controlPlaneRoundTripper) CloseIdleConnections() {
+	if c.pool != nil {
+		c.pool.CloseIdleConnections()
 	}
 }
 
