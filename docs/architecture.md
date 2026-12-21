@@ -318,16 +318,42 @@ new diagnostics can be added compatibly.
 
 ## OAuth-protected MCP
 
-For OAuth-protected MCP servers, the tunnel client and tunnel service preserve
-the standard MCP OAuth flow while keeping the MCP server private:
+### Caller identity and per-channel server authentication
 
-- Inbound `Authorization` headers are forwarded to the MCP server through the
-  tunnel client.
+Use **Streamable HTTP** when the MCP server needs to validate the caller's
+OAuth access token. `tunnel-client` forwards the connector's `Authorization`
+header, when present, only to the configured MCP origin. That origin check
+does not validate the token's audience. Anyone holding a bearer token can
+present it again in another session or on another request.
+
+At the MCP server, verify the token's signature with the trusted issuer's
+keys or confirm through that issuer's introspection endpoint that the token
+is active. Before authorizing a call, check the issuer, expected audience,
+expiry, required scopes and any user or OAuth client identity you rely on.
+The receiving service must also enforce any session or request binding,
+replay protection and revocation checks your application requires.
+
+With **stdio**, the child receives JSON-RPC messages without HTTP headers.
+The transport provides no signed per-request OAuth identity assertion.
+Caller-supplied `_meta` fields alone do not prove user or OAuth client identity.
+
+With **HTTPS**, the client verifies the server certificate against the URL
+hostname and trusted CAs, even when `unix-socket` replaces TCP. A socket path
+alone does not authenticate the listening process. The client does not support
+per-channel server certificate or public key pinning. `--ca-bundle` extends
+trust for all outbound TLS connections.
+[Per-channel mTLS credentials](configuration.md#mcp-mtls-configuration)
+authenticate the tunnel client to the server.
+
+### OAuth discovery and endpoint routing over HTTP
+
 - Connector-facing protected-resource discovery GETs are queued as tunnel
   commands and executed from the customer's network by the tunnel client.
-- `WWW-Authenticate` `resource_metadata` values and discovery payload `resource`
-  URLs are rewritten to OpenAI tunnel-service endpoints for the same
-  `tunnel_id`.
+- Harpoon preserves the MCP server's `resource` identifier in Protected
+  Resource Metadata (PRMD). The tunnel service rewrites the `WWW-Authenticate`
+  `resource_metadata` link and the connector-facing PRMD `resource` to URLs
+  for the same tunnel. It retains the original identifier separately for
+  OAuth audience selection.
 - `authorization_servers[0]` from Protected Resource Metadata is treated as the
   source of truth for auth-server metadata enrichment and Harpoon OAuth target
   registration.
@@ -348,3 +374,44 @@ the standard MCP OAuth flow while keeping the MCP server private:
   auto-registered path leaves browser authorization direct to the upstream
   authorization server. Tunnel does not expose arbitrary authorization-server
   routes.
+
+### Choosing a stable OAuth resource
+
+`MCP_SERVER_URL` tells `tunnel-client` where to reach the private server.
+If the server copies its loopback URL into `resource`, Harpoon preserves
+that value, including the port. To keep the audience stable, configure the
+server to advertise its canonical HTTPS identifier in PRMD. For example, a
+server listening at `http://127.0.0.1:49194/mcp` can serve the metadata below.
+This example assumes you've configured [discovery trust](configuration.md#mcp-server)
+for the separate authorization server and met
+[Harpoon's transport requirements](configuration.md#harpoon-mcp-outbound-http-allowlist)
+for local HTTP.
+
+```json
+{
+  "resource": "https://mcp.example.com/mcp",
+  "authorization_servers": ["https://auth.example.com"]
+}
+```
+
+If your authorization server uses the OAuth `resource` parameter as the API
+audience, register that exact HTTPS identifier and have the MCP server
+reject access tokens missing the expected audience. You don't need to
+register a tunnel URL or expose the server publicly. If the local port
+changes, restart `tunnel-client` with the updated `MCP_SERVER_URL` and keep
+the identifier unchanged.
+
+Refreshing metadata or tools in ChatGPT leaves an app's saved OAuth
+`resource` unchanged. To verify a new audience while keeping the existing
+app in use, follow these steps.
+
+1. Have a test MCP server advertise the new identifier. Use its tunnel to
+   [create a separate custom MCP app in ChatGPT](enterprise-customer-onboarding.md#step-2---configure-the-connector-in-chatgpt)
+   with OAuth enabled. If the app needs its own redirect URI, allow it
+   alongside the existing one.
+2. Start a fresh sign-in to the app with a test account. Check that the
+   authorization server receives the exact `resource` you registered
+   (`https://mcp.example.com/mcp` in this example).
+3. Make a read-only MCP call and confirm that the MCP server's audience check
+   passes. Record only the identifier and the result. Keep tokens, authorization
+   codes and full sign-in URLs out of logs.

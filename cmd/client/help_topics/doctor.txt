@@ -38,7 +38,8 @@ ChatGPT connector note:
 
 Auth model to keep straight:
   - tunnel-client runtime uses CONTROL_PLANE_API_KEY / OPENAI_API_KEY
-  - the runtime-key principal needs Tunnels Read + Use for the target tunnel
+  - restrict the runtime key to Tunnels Read + Use
+  - on a shared tunnel, the active organization or workspace also needs Use on that tunnel
   - tunnel-client admin tunnels get <id> can use that runtime key
   - `tunnel-client admin --json tunnels get <id>` returns `organization_ids` / `workspace_ids`;
     reuse those live values for admin list/create/update/delete scope instead of guessing ids

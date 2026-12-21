@@ -971,10 +971,13 @@ routing, streaming, OAuth discovery, and common setup pitfalls, see
   previous binary with the unchanged legacy YAML/flags and pre-staged environment
   variable, or restore its matching configuration if new YAML/flags were adopted.
   Running the previous binary temporarily removes the new protection.
-- Forwards inbound `Authorization` headers and protected-resource discovery
-  GETs through the tunnel client. Discovery payload `resource` values and
-  `WWW-Authenticate resource_metadata` values are rewritten to tunnel-service
-  URLs for the same `tunnel_id`.
+- If a Streamable HTTP request includes an `Authorization` header, the client
+  forwards it only to the configured MCP origin. Stdio does not carry this
+  header.
+- When OAuth discovery is enabled, the client handles queued protected-resource
+  discovery GETs. The tunnel service rewrites discovery URLs while retaining
+  the server's [OAuth resource identifier](architecture.md#choosing-a-stable-oauth-resource)
+  for audience selection.
 - Uses `authorization_servers[0]` from PRMD as the source of truth and metadata
   fetch target for auth-server metadata enrichment and Harpoon OAuth target
   registration.
@@ -1495,6 +1498,35 @@ header policy.
 - **PID file (optional)**
   - Flag: `--pid.file`
   - Env: `PID_FILE`
+
+### Windows shutdown and upgrades
+
+If a supervisor started `tunnel-client run` without a console
+(`CREATE_NO_WINDOW`), the client has no supported way to request graceful
+shutdown of that instance. `runtimes connect` cannot adopt it.
+`runtimes stop <alias>` only controls a managed runtime. On Windows it uses
+`TerminateProcess`, which bypasses graceful cleanup.
+
+For future interactive runs, use a dedicated console and press Ctrl+C to
+request shutdown. For automation, launch the client in the supervisor's
+console with `CREATE_NEW_PROCESS_GROUP` and send
+[`CTRL_BREAK_EVENT`](https://learn.microsoft.com/en-us/windows/console/generateconsolectrlevent)
+to that group ID. Only group members sharing the sender's console receive
+the event, which can include MCP children. Keep independent tunnels in
+separate groups and avoid broadcasting to the whole console.
+
+Before maintenance, pause new calls to the affected tunnel, wait for callers
+to finish outstanding requests, and disable automatic restarts for that
+instance. Shutdown can cancel in-flight requests. During normal shutdown the
+client closes the stdio pipes and waits for the direct MCP child within its
+shutdown timeout. It cannot guarantee that the child or its descendants exit
+cleanly.
+
+Have the supervisor wait on the client process handle and check the exit
+code. Verify separately that any MCP or panel processes exited. A failed
+health probe or missing PID file alone cannot confirm exit. If the current
+launch has no graceful stop mechanism, defer replacement until the process
+exits. Never overlap [stdio instances for the same tunnel](#stdio-deployment-limits).
 
 ## Admin (tunnel management) flags
 

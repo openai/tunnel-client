@@ -373,6 +373,7 @@ contains a JSON envelope:
       "created_at": "2026-01-01T00:00:00Z",
       "response_timeout": "30s",
       "headers": {
+        "MCP-Protocol-Version": ["2025-11-25"],
         "Mcp-Session-Id": ["session_123"]
       },
       "jsonrpc": {

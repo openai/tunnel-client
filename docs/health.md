@@ -199,7 +199,7 @@ The detailed aggregate contains that component value at `components.mcp`,
 without the component route's `schema_version`, `snapshot_at`, and `component`
 wrapper fields.
 
-For the self-contained `2026-07-28` protocol, a successful same-child
+When a child receives only self-contained `2026-07-28` traffic, a successful
 `server/discover` response instead moves the component to `server_discovered`
 and adds a bounded `server_discover` receipt plus
 `server_discover_epoch`. The legacy `initialize.ok` remains false and
@@ -237,8 +237,47 @@ without omissions or limits. `partial` or `limited` means retained names can
 prove presence, but an omitted name does not prove absence. A successful empty
 list is distinguishable from an unobserved list. Pagination is never fetched
 by health reads. A list-changed notification invalidates catalog completeness.
-Protocol evidence does not prove that its response upload succeeded; inspect
+Protocol evidence does not prove that its response upload succeeded. Inspect
 `response-delivery` separately.
+
+### Why can `tools/list` show 200 while health shows zero tools?
+
+For a main-channel stdio call (`channel="main"`, `request_kind="call"`,
+`request_method="tools/list"`), `tunnel_service_status="200"` is the
+normalized command response status. The dispatcher read a JSON-RPC response
+with a matching ID and completed the response post. A JSON-RPC error or a
+result the health observer cannot parse can still count as 200. Check
+`/health/response-delivery` for upload outcomes, including benign 404s.
+
+The Prometheus count `command_end_to_end_latency_milliseconds_count`
+accumulates per series until the client process restarts. This also applies
+to 409 and 502 series. Child replacement, reinitialization and the log export
+window do not reset the counts. Select one `latency_type` when counting calls.
+One call can contribute to both `poll_to_response` and `enqueue_to_response`
+when the enqueue timestamp is available and valid.
+
+`/health/mcp` tracks one catalog traversal on the current child.
+For example, after `server/discover` and a successful `tools/list`, writing
+`initialize` to the same child advances `initialize_epoch` and clears the
+discovery and tool receipts. Once initialization succeeds, `state` can be
+`initialized` with `server_discover_epoch=1` and `tools_list.ok=false`.
+`server_discover_epoch` counts discovery attempts on that child. Check
+`server_discover.ok` for a current success.
+
+To check without restarting, compare local `/health/mcp` snapshots around
+ordinary discovery traffic. Check `child_generation`, `initialize_epoch`,
+`server_discover_epoch` and `tools_list.observed_at`. A new first-page request
+starts a fresh traversal. A matching, valid page for the current traversal
+sets `tools_list.ok=true` after observed legacy initialization or on a
+self-contained request. `retained_count` counts distinct names kept within the
+[limits below](#bounds-and-privacy). A complete empty list has `ok=true`,
+`complete=true` and `retained_count=0`.
+
+Health has no per-session history. The histogram carries no child, epoch,
+session or request ID, so a snapshot cannot identify an earlier call. For
+request-level correlation, check existing local debug logs for the timestamp,
+`request_id`, `rpc_method`, `rpc_response_id` and any `rpc_error_code`.
+Keep identifiers and raw payloads private.
 
 ## Supervising startup
 

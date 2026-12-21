@@ -101,8 +101,8 @@ query the Platform UI or prove that a key can poll the target tunnel.
     organization/workspace association.
 - **The same runtime key can read tunnel metadata, but `tunnel-client run` or
   the optional `/ui#logs` panel shows a polling `401`/`403`**
-  - Metadata read works, but the runtime path likely lacks Tunnels **Use**.
-    Grant the runtime-key principal Tunnels **Read** + **Use**, then restart.
+  - Check the runtime key's Tunnels **Use** scope. On a shared tunnel, also
+    confirm that the active organization or workspace has **Use** on the tunnel.
 - **Platform lists the tunnel, but ChatGPT cannot select it**
   - Check the tunnel workspace ID, connector operator's Tunnels **Read** +
     **Use**, and `/readyz`; this is not proof of a daemon failure.
@@ -119,14 +119,17 @@ curl -fsS 'http://127.0.0.1:8080/health?details=true'
 curl -fsS 'http://127.0.0.1:8080/health/mcp'
 ```
 
-- **Live and ready, MCP not observed:** stdio startup skips discovery. Only
-  ordinary forwarded initialize and tools/list traffic establishes same-child
-  evidence. Repeated health reads cannot make discovery happen.
+- **Live and ready, MCP not observed:** stdio startup skips discovery.
+  Health observes ordinary forwarded `initialize`, `server/discover` and
+  `tools/list` traffic. Repeated health reads cannot make discovery happen.
+- **`tools/list` shows 200 but health shows zero tools:** compare
+  [command metrics and same-child evidence](health.md#why-can-toolslist-show-200-while-health-shows-zero-tools).
 - **Poll failures:** inspect `control-plane` for completed failures and backoff.
   A current long poll or paused polling under queue pressure is not an outage.
 - **Results missing despite successful polling:** inspect `response-delivery`.
   Polls and response uploads can fail independently; a benign 404 completion
-  does not mean a new upload was accepted.
+  does not mean a new upload was accepted. See
+  [upload failures](#http-400-when-posting-an-mcp-response-to-the-control-plane).
 - **Backlog:** `queue` depth counts local waiting commands. A full queue means
   backpressure and does not change readiness by itself.
 - **Empty queue but work in progress:** inspect `dispatcher` active operations
@@ -179,6 +182,28 @@ If you are debugging why `/readyz` is failing or why the client never becomes
 - `tunnel-client health --port 8080` is the quickest loopback check when the
   daemon is bound to the default port.
 
+## HTTP 400 when posting an MCP response to the control plane
+
+A local `tools/call` log with `has_error=false` means the MCP server returned
+a JSON-RPC result. Delivery to the caller still depends on a separate
+[response upload](protocol.md#posting-a-response). Check
+`/health/response-delivery` for changes in `details.accepted` and
+`details.terminal_failures`. A later success can replace `details.http_status`.
+
+Find `failed to post response to control plane` in the client logs. An HTTP
+`400` with `There was an error parsing the body` does not identify a rejected
+field or establish a size limit. The service reports an oversized queued
+response as `413 request_body_too_large`. The tool may already have run, so
+check for side effects before repeating the call.
+
+When contacting support privately, include the UTC timestamp, client version,
+HTTP status and, if present, `tunnel_request_id` from that failure record.
+This is the last `X-Request-Id` the client received for that upload. A poll
+has its own ID. The queue's `request_id`, the caller's `cmd_request_id` and
+the JSON-RPC `rpc_request_id` identify different steps. Keep IDs out of
+public reports and leave raw HTTP logging off. Do not share payloads,
+credentials or full logs.
+
 ## OAuth challenge probes return 415 or 405
 
 For a Streamable HTTP main MCP binding, startup OAuth discovery first sends an
@@ -211,6 +236,26 @@ Match `response_request_id` to server logs when the server records that same ID.
 requests in server logs, but also cover other discovery and startup traffic.
 Correlate live requests with client and server logs before attributing a 415 or
 405 to tunnel-client startup discovery.
+
+## OAuth token exchange or refresh fails after successful discovery
+
+[`/health/oauth`](health.md#read-the-oauth-startup-outcome) reports startup
+discovery. It can show `complete` and `ok` even when a later token POST fails.
+Harpoon blocks redirects such as HTTP 307 from a tunneled token endpoint to
+an unregistered URL, even if only the path changes on the same origin.
+
+Check the client's INFO logs during the exchange or refresh for
+`harpoon request failed` with the token endpoint's `target_label`, method
+`POST`, and `redirect_reason`. Look for `path_mismatch` in
+`redirect_mismatch_kind`. A separate test POST can behave differently.
+Keep raw HTTP logging off and omit URLs, headers, and bodies from reports.
+
+If confirmed, have the authorization server advertise a `token_endpoint` that
+accepts the POST directly over HTTPS. Keep certificate verification enabled.
+[OAuth forwarding origins](configuration.md#oauth-forwarding-origins) apply
+only to discovered endpoints. There is no OAuth-only redirect exception.
+Adding the destination with `--harpoon.target` makes it available for general
+HTTP requests through `call_target`.
 
 ## Export recent logs
 
@@ -296,6 +341,50 @@ channel routing model, and environment-variable checklist.
   Harpoon targets.
 - Confirm you have configured at least one `--harpoon.target` or
   `HARPOON_TARGETS` entry and that it passes validation.
+
+## Repeated MCP initialization before tool calls
+
+The MCP caller decides when to start or continue a session. For stateful
+Streamable HTTP, the server returns `Mcp-Session-Id` and the caller sends
+it on later requests in that session. The dispatcher forwards each queued
+command, including a fresh handshake if the caller sends one. Never
+configure a fixed session ID across callers.
+
+For a short, controlled test, add `--log.format=json`, `--log.level=debug`,
+`--log.http-raw-unsafe=false` and `--log.file=client.jsonl` to your usual
+run command. Use a new file in a private directory. From one caller, make
+several read-only calls in sequence on the main channel. This filter shows
+dispatcher completions logged after response upload. A request that reached
+the MCP server can be missing here if its upload failed.
+
+```sh
+jq -c '
+  select(.component == "dispatcher" and .channel == "main" and .status_code)
+  | select(.rpc_method | IN("initialize", "tools/call", "server/discover"))
+  | {time, rpc_method, status_code, failure_source, rpc_error_code}
+  | with_entries(select(.value != null))
+' client.jsonl
+```
+
+- An `initialize` row just before `tools/call` can come from another caller
+  or from a caller probing the transport. Concurrent requests can finish
+  out of order.
+- The client's own HTTP startup probe can try `server/discover` and fall
+  back to `initialize` outside the dispatcher. The filter omits this probe
+  and `notifications/initialized` acknowledgments.
+- On HTTP 400, use `rpc_method` to tell whether discovery (`server/discover`)
+  or a tool request (`tools/call`) failed. A forwarded JSON-RPC error can
+  include a numeric `rpc_error_code` even when `failure_source` is absent.
+- For stdio, compare `details.child_generation` and
+  `details.initialize_epoch` in [`/health/mcp`](health.md) between calls.
+  A rising epoch with the same generation means the same child received
+  another initialization attempt.
+
+Compare the sequence with server timings and the caller's elapsed time.
+Tool execution time excludes setup and delivery. For sampled requests,
+[local tracing](configuration.md#local-tracing) can help separate MCP work
+from response uploads. Keep raw logs private and share only the filtered
+fields, transport and versions.
 
 ## Performance / backlog
 

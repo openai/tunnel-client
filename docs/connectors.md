@@ -140,7 +140,9 @@ within the hosted deadline.
 For OAuth-protected MCP servers, discovery and auth challenges still happen from
 inside the customer network:
 
-- The connector's inbound `Authorization` header is forwarded to the MCP server.
+- Streamable HTTP forwards the connector's `Authorization` header to the
+  configured MCP origin. Stdio carries no HTTP headers. See
+  [OAuth over HTTP and stdio](architecture.md#oauth-protected-mcp).
 - After OAuth completes, runtime `initialize`, `tools/list`, and tool calls
   use the configured `main` MCP endpoint (`/v1/mcp/{tunnel_id}` for a
   tunnel-backed connector). The connector bearer is forwarded only on that

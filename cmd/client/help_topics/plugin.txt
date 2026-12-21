@@ -14,7 +14,8 @@ Native command surfaces:
   tunnel-client codex status
 
 Permission model:
-  - connect --tunnel-id with an existing tunnel needs a runtime key whose principal has Tunnels Read + Use.
+  - For connect --tunnel-id, use a runtime key restricted to Tunnels Read + Use.
+    On a shared tunnel, the active organization or workspace also needs Use on that tunnel.
   - create/connect without --tunnel-id, and remote list/update/delete workflows, need an admin key plus Tunnels Read + Manage.
   - if the same Codex user will select the tunnel in ChatGPT connector settings, also grant Tunnels Use.
   - store admin/runtime key references such as env:OPENAI_ADMIN_KEY and env:CONTROL_PLANE_API_KEY; never pass literal keys.

@@ -314,7 +314,8 @@ lifecycle work, use the native `tunnel-client runtimes ...` and
 Supervision choice:
 
 - Use `tunnel-client run ...` for a foreground daemon attached to the current
-  terminal or supervised by the OS; see [macOS login startup](#start-at-macos-login).
+  terminal or supervised by the OS. See [macOS login startup](#start-at-macos-login)
+  and [Windows shutdown and upgrades](docs/configuration.md#windows-shutdown-and-upgrades).
 - For a long-lived local runtime managed by Codex, prefer
   `tunnel-client runtimes connect ...`. Do not use `nohup` or `disown` as the
   tunnel-client supervision path.
@@ -347,8 +348,9 @@ Which value comes from where:
 
 Required tunnel permissions:
 
-- Runtime users and the principal that creates `CONTROL_PLANE_API_KEY` need
-  Tunnels **Read** + **Use**.
+- Restrict `CONTROL_PLANE_API_KEY` to Tunnels **Read** + **Use**. For a tunnel
+  shared with an organization or workspace, the service also checks that the
+  active organization or workspace has **Use** on that tunnel.
 - Tunnel managers need Tunnels **Read** + **Manage**, plus **Use** if they also
   run the daemon or attach ChatGPT connectors.
 - Admin-key creators need the Platform admin-key permission in addition to any

@@ -36,7 +36,8 @@ Which value comes from where:
     Do not give the admin key to the long-lived daemon.
 
 Tunnel permission split:
-  - Runtime users and the principal that creates CONTROL_PLANE_API_KEY need Tunnels Read + Use.
+  - Restrict CONTROL_PLANE_API_KEY to Tunnels Read + Use.
+  - For a shared tunnel, the active organization or workspace also needs Use on that tunnel.
   - Tunnel CRUD operators need Tunnels Read + Manage.
   - Admin-key creators need Platform admin-key permission separately.
   - Full role/group guidance lives in docs/permissions.md.
@@ -120,7 +121,7 @@ If your rollout has self-serve tunnel access:
   - create the tunnel yourself in Tunnels management or with `tunnel-client admin tunnels create`
   - use the returned tunnel id as `CONTROL_PLANE_TUNNEL_ID`
   - create a separate runtime key from Runtime API keys and export it as `CONTROL_PLANE_API_KEY`
-  - make sure the runtime-key principal has Tunnels Read + Use for the tunnel
+  - check the key's Read + Use scopes and the tunnel's organization or workspace attachments
 
 Useful follow-ups:
   tunnel-client codex assistant "Summarize what tunnel-client is for."

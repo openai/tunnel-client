@@ -39,11 +39,24 @@ The Platform roles UI labels tunnel permissions as:
 
 ![Tunnels permission selector](images/tunnel-permissions-role.png)
 
-The Platform roles/permissions surfaces were checked on 2026-04-24 and exposed
-these three organization-level tunnel permission atoms. They also exposed a
-predefined per-tunnel **User** role for reading and using one tunnel. In
-practice, treat **Use** as the permission that must be present on the principal
-whose runtime API key or ChatGPT connector will use the tunnel.
+[Platform tunnel permissions](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels#permissions-and-access)
+apply at the organization level. Use the [group workflow](#group-workflow) to
+assign organization roles. Access to ChatGPT connector settings depends on
+your workspace permissions.
+
+### Project service accounts
+
+If two tunnels are attached to the same organization, restricting a project
+service account key to Tunnels **Read** + **Use** does not limit it to one of
+them. Setting a tunnel ID in the client profile only selects where it polls.
+
+For tunnels you share with an organization or workspace, the per-tunnel
+**User** role goes to each attached organization or workspace. The service
+checks whether the request's active organization or workspace has **Use**.
+
+There is no documented way to assign this role to a project service account,
+directly or through a group. There is also no documented way to list a service
+account's effective permissions on each tunnel, including inherited grants.
 
 ## Recommended Roles
 
@@ -59,8 +72,7 @@ Grant:
 
 Assign this role to:
 
-- The person or service-account owner that creates the runtime API key exported
-  as `CONTROL_PLANE_API_KEY`.
+- Platform users who set up and run the daemon.
 - Operators who need to select an existing tunnel in ChatGPT connector settings.
 - Codex users who run `tunnel-client runtimes connect --tunnel-id ...` without
   admin tunnel CRUD.
@@ -139,12 +151,11 @@ Use two different keys:
 - `CONTROL_PLANE_API_KEY`: runtime key used by `tunnel-client doctor` and
   `tunnel-client run`. In Platform Runtime API keys, create a **Restricted**
   key and select Tunnels **Read** + **Use**. Do not use **All** or an admin key
-  for the long-lived daemon. The key's principal still needs Tunnels **Read** +
-  **Use** for the target tunnel. It can also read one known tunnel through
-  `tunnel-client admin tunnels get <tunnel_id>`. The same per-tunnel **Use**
-  authorization gates managed Cloudflare runtime-token fetch when
-  `cloudflared.managed` is enabled.
-- `OPENAI_ADMIN_KEY`: admin key used only for
+  for the long-lived daemon. You can also use this key to read metadata with
+  `tunnel-client admin tunnels get <tunnel_id>`. Fetching a managed Cloudflare
+  runtime token requires both the key's **Use** scope and **Use** on the tunnel
+  for the attached organization or workspace.
+- `OPENAI_ADMIN_KEY`: admin key required for
   `tunnel-client admin tunnels list|create|update|delete`. Do not put this key
   in the long-lived daemon config.
 
@@ -184,13 +195,30 @@ If the tunnel does not appear:
   require the daemon to stay running.
 - Confirm the tunnel was created at least 25-30 seconds ago.
 
+## Checking access without consuming work
+
+The [tunnel API](openapi.json) has no documented dry run for runtime
+authorization. On a shared tunnel, `GET /v1/tunnels/{tunnel_id}/protocol`
+checks **Use** for the active organization or workspace without taking queued
+work. Poll and response requests can also require **Use** on the runtime key
+itself. Discovery skips that scope check, so it cannot tell you whether the
+key can poll or submit responses.
+
+Review the runtime key's scopes and the tunnel's organization and workspace
+attachments separately. `tunnel-client doctor --explain` checks configuration
+and connectivity. `tunnel-client admin tunnels get <tunnel_id>` reads metadata and
+[may use an admin key](troubleshooting.md#authorization-failures-identify-the-failing-surface-first).
+Avoid testing with a live poll because it can consume queued work.
+
 ## Troubleshooting Permission Errors
 
 - **403 while creating, updating, listing, or deleting tunnels**: the admin key
   path is missing Tunnels **Manage**, the wrong admin key is being used, or the
   command is scoped to the wrong organization/workspace.
-- **403 while polling/running the daemon**: the runtime key principal likely
-  lacks Tunnels **Use** for the tunnel.
+- If polling or submitting a response returns `tunnel_runtime_key_scope_required`
+  (403), check **Use** on the runtime key itself. For `tunnel_use_forbidden`,
+  check which organization or workspace is active in the request and whether
+  it has **Use** on the shared tunnel.
 - **Tunnel is visible in Platform but not in ChatGPT**: the tunnel may lack the
   workspace ID, or the ChatGPT connector admin may lack Tunnels **Use**.
 - **`admin tunnels get <id>` works but `admin tunnels list` fails**: this is

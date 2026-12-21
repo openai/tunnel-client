@@ -40,8 +40,8 @@ Which value comes from where:
 
 Required permissions:
 
-- The runtime key principal needs Tunnels **Read** + **Use** for the target
-  tunnel.
+- Restrict the runtime key to Tunnels **Read** + **Use**. On a shared tunnel,
+  the active organization or workspace also needs **Use** on that tunnel.
 - People who create or edit tunnels need Tunnels **Read** + **Manage**.
 - People who create `OPENAI_ADMIN_KEY` need Platform admin-key permission as
   well as any tunnel permissions they need for the task.
@@ -241,9 +241,9 @@ For the full surface (flags, defaults, advanced knobs), see [`configuration.md`]
   OpenAI tunnel service after sanitization, except fixed proxy/hop-by-hop headers
   (including every header named by `Connection`), internal auth headers, and
   IP-forwarding transport headers.
-- Protected-resource OAuth discovery GETs are forwarded to the tunnel-client;
-  discovery payloads and `WWW-Authenticate resource_metadata` are rewritten to
-  OpenAI tunnel-service URLs for the same `tunnel_id`.
+- The tunnel client handles protected-resource discovery GETs. Configure a
+  [stable OAuth resource](architecture.md#choosing-a-stable-oauth-resource)
+  on the MCP server even when its local port changes.
 - `authorization_servers[0]` from PRMD is the only source of truth and metadata
   fetch target for auth-server metadata enrichment and Harpoon OAuth target
   registration.

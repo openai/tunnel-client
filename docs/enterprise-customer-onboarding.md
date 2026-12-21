@@ -125,15 +125,15 @@ Use these exact setup pages when you need to create or inspect the handoff value
 Before anyone creates keys or tunnels, assign the Platform roles described in
 [`permissions.md`](permissions.md):
 
-- Runtime daemon operators and the principal that creates `CONTROL_PLANE_API_KEY`
-  need Tunnels **Read** + **Use**.
+- Runtime operators need Platform Tunnels **Read** + **Use**.
 - Tunnel CRUD operators need Tunnels **Read** + **Manage**.
 - Operators who create `OPENAI_ADMIN_KEY` need Platform admin-key permission in
   addition to the tunnel permissions needed for their workflow.
 
 When creating `CONTROL_PLANE_API_KEY` in Platform Runtime API keys, choose
 **Restricted** and select Tunnels **Read** + **Use**. Do not use **All** or an
-admin key for the long-lived daemon.
+admin key for the long-lived daemon. For a shared tunnel, confirm that the
+active organization or workspace has **Use** on that tunnel.
 
 The Platform UI maps those labels to these permission atoms:
 
@@ -264,9 +264,21 @@ Connectors send a single JSON-RPC object per request:
 { "jsonrpc":"2.0", "id":1, "method":"tools/call", "params":{ "name":"...", "arguments":{} } }
 ```
 
-Optional session header (used for MCP session continuity):
+For [MCP 2025-11-25 Streamable HTTP](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports#session-management),
+the connector must send `MCP-Protocol-Version` on every request after
+`initialize`, including `notifications/initialized`, `tools/list`, and
+`tools/call`. Its value should match the negotiated version. If the server
+returned `Mcp-Session-Id` during initialization, the connector must also send
+that ID on each subsequent request in the session.
 
-- `Mcp-Session-Id: <session-id>`
+The tunnel forwards these headers per request. It does not fill in missing
+values from an earlier command. For a failed `tools/call`, check whether the
+caller initialized a session first. Record only the presence of each header
+at the target and keep the values private.
+
+If the target returns HTTP 404 for a request carrying a session ID, the
+connector must initialize a new session without the old ID. A 404 alone
+does not establish that a session expired or that replaying the call is safe.
 
 > You do not need to manage connector authentication headers; those are handled by the OpenAI connector runtime.
 
