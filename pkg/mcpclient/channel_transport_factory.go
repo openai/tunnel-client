@@ -88,13 +88,13 @@ func (f *ChannelTransportFactory) HTTPClientForBinding(binding runtimeconfig.MCP
 		transportKind = runtimeconfig.MCPTransportHTTPStreamable
 	}
 	if transportKind != runtimeconfig.MCPTransportHTTPStreamable {
-		return f.httpClientForKey("default", nil, "", nil, nil)
+		return f.httpClientForKey("default", runtimeconfig.MCPChannelBinding{})
 	}
 	channelName := binding.Channel.Canonical()
 	if channelName == "" {
 		return nil, fmt.Errorf("mcpclient: invalid channel name")
 	}
-	return f.httpClientForKey(channelName.String(), binding.ServerURL, binding.UnixSocketPath, binding.HTTPProxy, binding.ClientCertificate)
+	return f.httpClientForKey(channelName.String(), binding)
 }
 
 // runtimeHTTPClientForBinding returns the HTTP client used by streamable MCP
@@ -224,7 +224,7 @@ func (f *ChannelTransportFactory) decorateTransport(base mcp.Transport) mcp.Tran
 	}
 }
 
-func (f *ChannelTransportFactory) httpClientForKey(key string, serverURL *url.URL, unixSocketPath string, proxyURL *url.URL, clientCertificate *tlsconfig.ClientCertificate) (*http.Client, error) {
+func (f *ChannelTransportFactory) httpClientForKey(key string, binding runtimeconfig.MCPChannelBinding) (*http.Client, error) {
 	f.mu.Lock()
 	if client, ok := f.httpClients[key]; ok {
 		f.mu.Unlock()
@@ -238,7 +238,7 @@ func (f *ChannelTransportFactory) httpClientForKey(key string, serverURL *url.UR
 			return client, nil
 		}
 		f.mu.Unlock()
-		transport, err := buildMcpHTTPTransport(f.logger, f.logging, f.meterProvider, f.tlsBundle, clientCertificate, unixSocketPath, proxyURL, serverURL, f.config.ExtraHeaders, f.config.DiscoveryExtraHeaders, f.config.TraceContextEnabled)
+		transport, err := buildMcpHTTPTransport(f.logger, f.logging, f.meterProvider, f.tlsBundle, binding, f.config)
 		if err != nil {
 			return nil, err
 		}

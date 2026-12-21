@@ -113,7 +113,7 @@ func NewSharedService(p SharedServiceParams) (SharedServiceOutputs, error) {
 
 	serverOptions := []ServerOption{WithPolicyBinding(p.ControlPlane)}
 	if p.MeterProvider != nil {
-		serverOptions = append(serverOptions, WithMeter(p.MeterProvider.Meter("harpoon")))
+		serverOptions = append(serverOptions, withMeterProvider(p.MeterProvider))
 	}
 	httpTransport, err := tctransport.CloneDefaultWithBundle(p.TLSBundle)
 	if err != nil {

@@ -28,6 +28,8 @@ type fileConfigValues struct {
 
 type fileConfig struct {
 	ConfigVersion    *int                   `yaml:"config_version"`
+	TLSMinVersion    yaml.Node              `yaml:"tls_min_version"`
+	TLSWarnBelow     yaml.Node              `yaml:"tls_warn_below"`
 	CABundle         *string                `yaml:"ca_bundle"`
 	HTTPProxy        *string                `yaml:"http_proxy"`
 	ForwardRequestID yaml.Node              `yaml:"forward_request_id"`
@@ -44,6 +46,7 @@ type fileConfig struct {
 }
 
 type fileControlPlaneConfig struct {
+	TLSMinVersion         yaml.Node         `yaml:"tls_min_version"`
 	Residency             *string           `yaml:"residency"`
 	BaseURL               *string           `yaml:"base_url"`
 	URLPath               *string           `yaml:"url_path"`
@@ -107,6 +110,7 @@ type fileCloudflaredConfig struct {
 }
 
 type fileMCPConfig struct {
+	TLSMinVersion                    yaml.Node          `yaml:"tls_min_version"`
 	ServerURLs                       []fileMCPServerURL `yaml:"server_urls"`
 	Commands                         []fileMCPCommand   `yaml:"commands"`
 	HTTPProxy                        *string            `yaml:"http_proxy"`
@@ -139,6 +143,7 @@ type fileMCPCommand struct {
 }
 
 type fileHarpoonConfig struct {
+	TLSMinVersion        yaml.Node           `yaml:"tls_min_version"`
 	Targets              []fileHarpoonTarget `yaml:"targets"`
 	OAuthForwardOrigins  []string            `yaml:"oauth_forward_origins"`
 	AllowPlaintextHTTP   *bool               `yaml:"allow_plaintext_http"`
@@ -338,9 +343,29 @@ func lookupEnvWithFileValues(lookupEnv func(string) (string, bool), values *file
 	}
 }
 
-func (c fileConfig) toEnv(lookupEnv func(string) (string, bool)) (map[string]string, error) {
+func (c fileConfig) tlsEnv() map[string]string {
 	env := make(map[string]string)
 
+	// Preserve explicit empty and null scalars through precedence resolution.
+	// A malformed setting must not silently turn off an intended minimum.
+	setTLSVersion := func(key string, node yaml.Node) {
+		if node.Kind == yaml.AliasNode && node.Alias != nil {
+			node = *node.Alias
+		}
+		if node.Kind != 0 {
+			env[key] = node.Value
+		}
+	}
+	setTLSVersion("TUNNEL_CLIENT_TLS_MIN_VERSION", c.TLSMinVersion)
+	setTLSVersion("TUNNEL_CLIENT_TLS_WARN_BELOW", c.TLSWarnBelow)
+	setTLSVersion("CONTROL_PLANE_TLS_MIN_VERSION", c.ControlPlane.TLSMinVersion)
+	setTLSVersion("MCP_TLS_MIN_VERSION", c.MCP.TLSMinVersion)
+	setTLSVersion("HARPOON_TLS_MIN_VERSION", c.Harpoon.TLSMinVersion)
+	return env
+}
+
+func (c fileConfig) toEnv(lookupEnv func(string) (string, bool)) (map[string]string, error) {
+	env := c.tlsEnv()
 	setString(env, "CA_BUNDLE", c.CABundle)
 	setString(env, "TUNNEL_CLIENT_HTTP_PROXY", c.HTTPProxy)
 	if c.ForwardRequestID.Kind != 0 {

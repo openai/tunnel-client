@@ -1024,6 +1024,7 @@ func (m *Manager) newAdminClient(adminProfile effectiveAdminProfile, keyRef stri
 	return adminapi.NewAdminTunnelClient(&config.AdminConfig{
 		BaseURL:           endpoint.BaseURL,
 		Residency:         endpoint.Residency,
+		TLSPolicy:         endpoint.TLSPolicy,
 		ClientCertificate: endpoint.ClientCertificate,
 		URLPath:           controlPlaneURLPath,
 		AdminKey:          key,
@@ -1367,10 +1368,15 @@ func targetFromOptions(serverURL, command string) (session.Target, error) {
 
 func runtimeLaunchEnvOverrides(secretRef string, lookupEnv func(string) (string, bool)) map[string]string {
 	overrides := map[string]string{}
-	// Preserve the effective selector, including a CLI override, when the child
-	// inherits the parent's environment over its generated YAML profile.
-	if residency, ok := lookupEnv("CONTROL_PLANE_RESIDENCY"); ok {
-		overrides["CONTROL_PLANE_RESIDENCY"] = residency
+	// Preserve the manager's effective settings when the child inherits
+	// the parent's environment over its generated YAML profile.
+	for _, key := range []string{
+		"CONTROL_PLANE_RESIDENCY", "TUNNEL_CLIENT_TLS_MIN_VERSION", "TUNNEL_CLIENT_TLS_WARN_BELOW",
+		"CONTROL_PLANE_TLS_MIN_VERSION", "MCP_TLS_MIN_VERSION", "HARPOON_TLS_MIN_VERSION",
+	} {
+		if value, ok := lookupEnv(key); ok {
+			overrides[key] = value
+		}
 	}
 	if !strings.HasPrefix(secretRef, "env:") {
 		return overrides

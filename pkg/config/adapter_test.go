@@ -58,6 +58,7 @@ var (
 		"CONTROL_PLANE_POLL_CHANNELS",
 		"CONTROL_PLANE_POLL_DEADLINE_GUARDRAIL",
 		"CONTROL_PLANE_POLL_TIMEOUT",
+		"CONTROL_PLANE_TLS_MIN_VERSION",
 		"CONTROL_PLANE_TUNNEL_ID",
 		"CONTROL_PLANE_URL_PATH",
 		"HARPOON_ADDITIONAL_TRANSPORTS",
@@ -71,6 +72,7 @@ var (
 		"HARPOON_MAX_RESPONSE_BYTES",
 		"HARPOON_OAUTH_FORWARD_ORIGINS",
 		"HARPOON_TARGETS",
+		"HARPOON_TLS_MIN_VERSION",
 		"HEALTH_LISTEN_ADDR",
 		"HEALTH_UNIX_SOCKET",
 		"HEALTH_URL_FILE",
@@ -92,6 +94,7 @@ var (
 		"MCP_STARTUP_WAIT_TIMEOUT",
 		"MCP_STDIO_FAILURE_POLICY",
 		"MCP_STDIO_SEND_INITIALIZED_NOTIFICATION",
+		"MCP_TLS_MIN_VERSION",
 		"OPENAI_API_KEY",
 		"PID_FILE",
 		"TUNNEL_CLIENT_CONFIG",
@@ -99,6 +102,8 @@ var (
 		"TUNNEL_CLIENT_PROFILE",
 		"TUNNEL_CLIENT_PROFILE_DIR",
 		"TUNNEL_CLIENT_PROFILE_FILE",
+		"TUNNEL_CLIENT_TLS_MIN_VERSION",
+		"TUNNEL_CLIENT_TLS_WARN_BELOW",
 		"XDG_CONFIG_HOME",
 	}
 	// Standard proxy variables are not projected into Config by Load. They are
@@ -810,6 +815,11 @@ func TestFullAndRuntimeFlavorsSharedEnvironmentParity(t *testing.T) {
 		{
 			name: "scalar repeated and channel settings",
 			env: map[string]string{
+				"TUNNEL_CLIENT_TLS_MIN_VERSION":           "1.2",
+				"TUNNEL_CLIENT_TLS_WARN_BELOW":            "1.3",
+				"CONTROL_PLANE_TLS_MIN_VERSION":           "1.3",
+				"MCP_TLS_MIN_VERSION":                     "1.2",
+				"HARPOON_TLS_MIN_VERSION":                 "1.3",
 				"CONTROL_PLANE_API_KEY":                   adapterTestAPIKey,
 				"CONTROL_PLANE_BASE_URL":                  "https://control.example.invalid",
 				"CONTROL_PLANE_URL_PATH":                  "/gateway",
@@ -1348,6 +1358,7 @@ func runtimeCoreFromFull(cfg *Config) runtimeconfig.Config {
 		Process:      cfg.Process,
 		MCP:          cfg.MCP,
 		Harpoon: runtimeconfig.HarpoonConfig{
+			TLSPolicy:            cfg.Harpoon.TLSPolicy,
 			AllowPlaintextHTTP:   cfg.Harpoon.AllowPlaintextHTTP,
 			MaxResponseBytes:     cfg.Harpoon.MaxResponseBytes,
 			MaxRedirects:         cfg.Harpoon.MaxRedirects,

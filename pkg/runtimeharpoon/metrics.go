@@ -35,6 +35,7 @@ type serverMetrics struct {
 
 type serverOptions struct {
 	meter            metric.Meter
+	meterProvider    metric.MeterProvider
 	httpTransport    http.RoundTripper
 	instructions     string
 	registrars       []ToolRegistrar
@@ -68,6 +69,13 @@ type CallEvent struct {
 
 // CallObserver receives one receipt after a call_target attempt.
 type CallObserver func(CallEvent)
+
+func withMeterProvider(provider metric.MeterProvider) ServerOption {
+	return func(o *serverOptions) {
+		o.meterProvider = provider
+		o.meter = provider.Meter(defaultMetricsMeterName)
+	}
+}
 
 // WithMeter configures the meter used for Harpoon metrics.
 func WithMeter(meter metric.Meter) ServerOption {

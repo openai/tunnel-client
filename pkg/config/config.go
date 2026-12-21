@@ -109,6 +109,7 @@ type AdminUIConfig struct {
 // HarpoonConfig keeps the full-client-only payload-capture switch alongside
 // runtime-owned shared Harpoon settings for source compatibility.
 type HarpoonConfig struct {
+	TLSPolicy            tlsconfig.Policy
 	AllowPlaintextHTTP   bool
 	MaxResponseBytes     int
 	MaxRedirects         int
@@ -167,7 +168,13 @@ func LoadFromFlagSet(fs *pflag.FlagSet, lookupEnv func(string) (string, bool)) (
 // process-owned HTTP server after parsing configured targets. An empty URL keeps
 // ordinary configuration loading unchanged.
 func LoadFromFlagSetWithMainMCPServerURL(fs *pflag.FlagSet, lookupEnv func(string) (string, bool), mainServerURL string) (*Config, error) {
-	core, cloudflared, context, err := runtimeconfig.LoadFullFromFlagSetWithMainMCPServerURL(fs, lookupEnv, mainServerURL)
+	return LoadFromFlagSetWithMainMCPServer(fs, lookupEnv, mainServerURL, "")
+}
+
+// LoadFromFlagSetWithMainMCPServer supplies the process-owned HTTP server's
+// logical URL and optional Unix socket together before transport validation.
+func LoadFromFlagSetWithMainMCPServer(fs *pflag.FlagSet, lookupEnv func(string) (string, bool), mainServerURL, mainUnixSocket string) (*Config, error) {
+	core, cloudflared, context, err := runtimeconfig.LoadFullFromFlagSetWithMainMCPServer(fs, lookupEnv, mainServerURL, mainUnixSocket)
 	if err != nil {
 		return nil, err
 	}
@@ -215,6 +222,7 @@ func fullConfigFromRuntime(
 
 func fullHarpoonConfig(shared runtimeconfig.HarpoonConfig, capturePayloads bool) HarpoonConfig {
 	return HarpoonConfig{
+		TLSPolicy:            shared.TLSPolicy,
 		AllowPlaintextHTTP:   shared.AllowPlaintextHTTP,
 		MaxResponseBytes:     shared.MaxResponseBytes,
 		MaxRedirects:         shared.MaxRedirects,

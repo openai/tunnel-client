@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"go.opentelemetry.io/otel/metric"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.uber.org/fx"
 
@@ -24,6 +25,7 @@ import (
 	"github.com/openai/tunnel-client/pkg/log"
 	"github.com/openai/tunnel-client/pkg/proxy"
 	"github.com/openai/tunnel-client/pkg/tlsconfig"
+	"github.com/openai/tunnel-client/pkg/transport"
 )
 
 const (
@@ -85,9 +87,16 @@ type Checker struct {
 	healthProxied, healthPending, healthFailed int
 	started                                    bool
 	startStopMu                                sync.Mutex
-	meterProvider                              *sdkmetric.MeterProvider
-	tlsBundle                                  *tlsconfig.Bundle
+	proxyTLS                                   map[proxy.RouteKind]proxyTLS
 	cancel                                     context.CancelFunc
+}
+
+// Probes make their own TLS connections. Share the observer across ticks,
+// while preserving each route kind's effective minimum.
+type proxyTLS struct {
+	policy   tlsconfig.Policy
+	bundle   *tlsconfig.Bundle
+	observer *transport.TLSObserver
 }
 
 type routeStatus struct {
@@ -133,11 +142,30 @@ func newChecker(p checkerParams) (*Checker, error) {
 		return nil, err
 	}
 	checker := &Checker{
-		logger:        logger,
-		interval:      interval,
-		routes:        routes,
-		meterProvider: p.MeterProvider,
-		tlsBundle:     p.TLSBundle,
+		logger:   logger,
+		interval: interval,
+		routes:   routes,
+		proxyTLS: make(map[proxy.RouteKind]proxyTLS),
+	}
+	var provider metric.MeterProvider
+	if p.MeterProvider != nil {
+		provider = p.MeterProvider
+	}
+	configureTLS := func(kind proxy.RouteKind, policy tlsconfig.Policy) {
+		checker.proxyTLS[kind] = proxyTLS{
+			policy:   policy,
+			bundle:   p.TLSBundle,
+			observer: transport.NewTLSObserver(policy, "proxy_health", logger.With("route_kind", string(kind)), provider),
+		}
+	}
+	if p.ControlPlane != nil {
+		configureTLS(proxy.RouteKindControlPlane, p.ControlPlane.TLSPolicy)
+	}
+	if p.MCPConfig != nil {
+		configureTLS(proxy.RouteKindMCPChannel, p.MCPConfig.TLSPolicy)
+	}
+	if p.HarpoonConfig != nil {
+		configureTLS(proxy.RouteKindHarpoon, p.HarpoonConfig.TLSPolicy)
 	}
 	checker.identityMap = proxy.BuildIdentityMap(checker.routes)
 	checker.routeStatus = make(map[string]*routeStatus)
@@ -242,6 +270,15 @@ func (c *Checker) checkProxyRoute(ctx context.Context, route proxy.Route) (Check
 		return record, false
 	}
 
+	// Check the resolved proxy, including HTTP(S)_PROXY, before sending
+	// a CONNECT request or any proxy credentials.
+	settings := c.proxyTLS[route.Kind]
+	if err := settings.policy.ValidateProxy(route.ProxyURL); err != nil {
+		record.ErrorPhase = "connect"
+		record.ErrorReason = "tls_required"
+		c.recordFailure(route, record.ErrorPhase, record.ErrorReason)
+		return record, false
+	}
 	conn, tcpDuration, err := dialTCP(ctx, route.ProxyHostPort, defaultDialTimeout)
 	record.TCPDurationMS = tcpDuration.Milliseconds()
 	if err != nil {
@@ -254,13 +291,7 @@ func (c *Checker) checkProxyRoute(ctx context.Context, route proxy.Route) (Check
 		_ = conn.Close()
 	}()
 
-	connectDuration, statusCategory, err := connectThroughProxyWithTLSConfig(
-		conn,
-		route.ProxyURL,
-		route.TargetHostPort,
-		defaultConnectTimeout,
-		proxyTLSConfig(c.tlsBundle),
-	)
+	connectDuration, statusCategory, err := connectThroughProxy(ctx, conn, route.ProxyURL, route.TargetHostPort, defaultConnectTimeout, settings)
 	record.ConnectDurationMS = connectDuration.Milliseconds()
 	record.HTTPStatusCategory = statusCategory
 	if err != nil {
@@ -286,18 +317,11 @@ func dialTCP(ctx context.Context, hostPort string, timeout time.Duration) (net.C
 	return conn, time.Since(start), err
 }
 
-func proxyTLSConfig(bundle *tlsconfig.Bundle) *tls.Config {
-	if bundle == nil || bundle.RootCAs == nil {
-		return nil
-	}
-	return &tls.Config{RootCAs: bundle.RootCAs}
-}
-
 type proxyTLSHandshakeError struct{ error }
 
 func (e *proxyTLSHandshakeError) Unwrap() error { return e.error }
 
-func connectThroughProxyWithTLSConfig(conn net.Conn, proxyURL *url.URL, targetHostPort string, timeout time.Duration, tlsConfig *tls.Config) (time.Duration, string, error) {
+func connectThroughProxy(ctx context.Context, conn net.Conn, proxyURL *url.URL, targetHostPort string, timeout time.Duration, settings proxyTLS) (time.Duration, string, error) {
 	if conn == nil {
 		return 0, "", errors.New("missing connection")
 	}
@@ -306,15 +330,16 @@ func connectThroughProxyWithTLSConfig(conn net.Conn, proxyURL *url.URL, targetHo
 	proxyConn := conn
 
 	if proxyURL != nil && strings.EqualFold(proxyURL.Scheme, "https") {
-		config := &tls.Config{}
-		if tlsConfig != nil {
-			config = tlsConfig.Clone()
-		}
-		if config.ServerName == "" {
-			config.ServerName = proxyURL.Hostname()
+		config := &tls.Config{ServerName: proxyURL.Hostname(), MinVersion: settings.policy.MinVersion}
+		if settings.bundle != nil {
+			config.RootCAs = settings.bundle.RootCAs
 		}
 		tlsConn := tls.Client(conn, config)
-		if err := tlsConn.Handshake(); err != nil {
+		err := tlsConn.HandshakeContext(ctx)
+		if settings.observer != nil {
+			settings.observer.Record(ctx, tlsConn.ConnectionState(), err)
+		}
+		if err != nil {
 			return time.Since(start), "", &proxyTLSHandshakeError{fmt.Errorf("tls handshake with proxy: %w", err)}
 		}
 		proxyConn = tlsConn

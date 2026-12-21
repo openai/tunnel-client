@@ -4,10 +4,13 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"log/slog"
 	"net"
 	"net/http"
@@ -17,6 +20,10 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 
 	"github.com/openai/tunnel-client/pkg/config"
 	"github.com/openai/tunnel-client/pkg/harpoon"
@@ -290,7 +297,7 @@ func TestConnectThroughProxyIncludesProxyAuthorization(t *testing.T) {
 	requestLines := serveConnectRequest(proxyConn, "HTTP/1.1 200 Connection established\r\n\r\n")
 
 	proxyURL := mustParseURL(t, "http://alice:wonderland@proxy.example:8080")
-	duration, category, err := connectThroughProxyWithTLSConfig(clientConn, proxyURL, "api.example.com:443", time.Second, nil)
+	duration, category, err := connectThroughProxy(t.Context(), clientConn, proxyURL, "api.example.com:443", time.Second, proxyTLS{})
 	if err != nil {
 		t.Fatalf("connectThroughProxy returned error: %v", err)
 	}
@@ -336,20 +343,16 @@ func TestConnectThroughHTTPSProxyEncryptsProxyAuthorization(t *testing.T) {
 		t.Fatalf("TLS test transport missing client TLS config: %T", proxy.Client().Transport)
 	}
 	bundle := &tlsconfig.Bundle{RootCAs: transport.TLSClientConfig.RootCAs}
-	tlsConfig := proxyTLSConfig(bundle)
-	if tlsConfig == nil || tlsConfig.RootCAs != bundle.RootCAs {
-		t.Fatal("proxyTLSConfig did not preserve the configured CA bundle")
-	}
-
-	duration, category, err := connectThroughProxyWithTLSConfig(
+	duration, category, err := connectThroughProxy(
+		t.Context(),
 		conn,
 		proxyURL,
 		"api.example.com:443",
 		time.Second,
-		tlsConfig,
+		proxyTLS{bundle: bundle},
 	)
 	if err != nil {
-		t.Fatalf("connectThroughProxyWithTLSConfig returned error: %v", err)
+		t.Fatalf("connectThroughProxy returned error: %v", err)
 	}
 	if category != "2xx" {
 		t.Fatalf("status category = %q, want %q", category, "2xx")
@@ -372,6 +375,97 @@ func TestConnectThroughHTTPSProxyEncryptsProxyAuthorization(t *testing.T) {
 	}
 }
 
+func TestProxyHealthUsesScopedTLSAndCountsEachHandshake(t *testing.T) {
+	t.Parallel()
+	var connects atomic.Int32
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodConnect || r.Host != "mcp.example:443" {
+			t.Errorf("unexpected %s to %s", r.Method, r.Host)
+		}
+		connects.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	server.Config.ErrorLog = log.New(io.Discard, "", 0)
+	server.TLS = &tls.Config{MinVersion: tls.VersionTLS12, MaxVersion: tls.VersionTLS12}
+	server.StartTLS()
+	t.Cleanup(server.Close)
+	roots := x509.NewCertPool()
+	roots.AddCert(server.Certificate())
+	proxyURL := mustParseURL(t, server.URL)
+	reader := sdkmetric.NewManualReader()
+	provider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+	t.Cleanup(func() { _ = provider.Shutdown(context.Background()) })
+	var logs bytes.Buffer
+	strict := tlsconfig.Policy{MinVersion: tls.VersionTLS13, WarnBelow: tls.VersionTLS13}
+	checker, err := newChecker(checkerParams{
+		Logger:        slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelWarn})),
+		MeterProvider: provider,
+		TLSBundle:     &tlsconfig.Bundle{RootCAs: roots},
+		ControlPlane: &config.ControlPlaneConfig{
+			BaseURL: mustParseURL(t, "https://api.example"), HTTPProxy: proxyURL, TLSPolicy: strict,
+		},
+		MCPConfig: &config.MCPConfig{
+			TLSPolicy: tlsconfig.Policy{WarnBelow: tls.VersionTLS13},
+			ChannelBindings: []config.MCPChannelBinding{{
+				Channel: "main", ServerURL: mustParseURL(t, "https://mcp.example"), HTTPProxy: proxyURL,
+			}},
+		},
+		HarpoonConfig: &config.HarpoonConfig{
+			HTTPProxy: proxyURL, TLSPolicy: strict,
+			Targets: []config.HarpoonTarget{{Label: "rest", BaseURL: mustParseURL(t, "https://rest.example")}},
+		},
+	})
+	require.NoError(t, err)
+	for range 2 {
+		checker.runOnce(t.Context())
+	}
+	require.Equal(t, int32(2), connects.Load())
+	require.Equal(t, 1, strings.Count(logs.String(), "level=WARN"))
+	require.Contains(t, logs.String(), "route_kind=mcp_channel")
+	require.NotContains(t, logs.String(), proxyURL.Host)
+	require.NotContains(t, logs.String(), "mcp.example")
+
+	var metrics metricdata.ResourceMetrics
+	require.NoError(t, reader.Collect(t.Context(), &metrics))
+	counts := map[string]int64{}
+	for _, scope := range metrics.ScopeMetrics {
+		for _, m := range scope.Metrics {
+			if !strings.HasPrefix(m.Name, "tunnel_client_tls_") {
+				continue
+			}
+			for _, point := range m.Data.(metricdata.Sum[int64]).DataPoints {
+				label, _ := point.Attributes.Value("scope")
+				require.Equal(t, "proxy_health", label.AsString())
+				counts[m.Name] += point.Value
+			}
+		}
+	}
+	require.Equal(t, int64(2), counts["tunnel_client_tls_handshakes"])
+	require.Equal(t, int64(4), counts["tunnel_client_tls_handshake_failures"])
+}
+
+func TestProxyHealthRefusesPlaintextEnvironmentProxyWithGlobalTLS(t *testing.T) {
+	t.Parallel()
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("global TLS policy must block plaintext CONNECT")
+	}))
+	t.Cleanup(server.Close)
+	target := mustParseURL(t, "https://api.example")
+	checker, err := newChecker(checkerParams{
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		ControlPlane: &config.ControlPlaneConfig{
+			BaseURL: target, TLSPolicy: tlsconfig.Policy{MinVersion: tls.VersionTLS13, RequireTLSProxy: true},
+		},
+	})
+	require.NoError(t, err)
+	route := proxy.ResolveRoute(proxy.RouteKindControlPlane, "control-plane", target, nil, config.ProxySourceNone,
+		lookupEnvMap(map[string]string{"HTTPS_PROXY": server.URL}))
+	record, success := checker.checkProxyRoute(t.Context(), route)
+	require.False(t, success)
+	require.Equal(t, "tls_required", record.ErrorReason)
+	require.False(t, record.tlsFailure, "no handshake was attempted")
+}
+
 func TestConnectThroughProxyReturnsStatusCategoryForErrors(t *testing.T) {
 	t.Parallel()
 
@@ -383,7 +477,7 @@ func TestConnectThroughProxyReturnsStatusCategoryForErrors(t *testing.T) {
 
 	serveConnectRequest(proxyConn, "HTTP/1.1 407 Proxy Authentication Required\r\n\r\n")
 
-	_, category, err := connectThroughProxyWithTLSConfig(clientConn, nil, "api.example.com:443", time.Second, nil)
+	_, category, err := connectThroughProxy(t.Context(), clientConn, nil, "api.example.com:443", time.Second, proxyTLS{})
 	if err == nil {
 		t.Fatal("expected error for 4xx CONNECT response")
 	}
@@ -404,7 +498,7 @@ func TestConnectThroughProxyOmitsProxyAuthorizationWithoutCredentials(t *testing
 	requestLines := serveConnectRequest(proxyConn, "HTTP/1.1 200 Connection established\r\n\r\n")
 
 	proxyURL := mustParseURL(t, "http://proxy.example:8080")
-	_, category, err := connectThroughProxyWithTLSConfig(clientConn, proxyURL, "api.example.com:443", time.Second, nil)
+	_, category, err := connectThroughProxy(t.Context(), clientConn, proxyURL, "api.example.com:443", time.Second, proxyTLS{})
 	if err != nil {
 		t.Fatalf("connectThroughProxy returned error: %v", err)
 	}

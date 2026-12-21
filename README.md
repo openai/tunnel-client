@@ -32,6 +32,11 @@ then read the onboarding guide below.
   `--control-plane.residency`, `CONTROL_PLANE_RESIDENCY`, or YAML
   `control_plane.residency`. See the [endpoint catalog and mTLS settings](docs/configuration.md#residency-endpoint-selection).
   Endpoint selection is independent of regional Tunnel service availability.
+- **Moving to TLS 1.3?** The client already negotiates TLS 1.3 with compatible
+  peers. Use `--tls-warn-below=1.3` to find connections using TLS 1.2, then
+  `--tls-min-version=1.3` to require TLS 1.3 or newer. You can also
+  [set separate minimums](docs/configuration.md#outbound-tls-versions) for
+  the control plane, MCP and Harpoon.
 - **Need the shortest working path from localhost or a private MCP server to
   ChatGPT or Codex?** Start with [`docs/onboarding.md`](docs/onboarding.md).
 - **Need the customer-shareable network and trust-boundary story?** Read
@@ -131,6 +136,10 @@ return client.Run(ctx)
 
 The runnable [Go SDK example](examples/go-sdk-inmemory) registers an `echo`
 tool and connects it to the OpenAI Tunnel control plane.
+
+Set `Config.TLSMinVersion`, `Config.ControlPlaneTLSMinVersion` or
+`Config.TLSWarnBelow` to `"1.2"` or `"1.3"` for the SDK's control-plane
+connections. The application owns the MCP transport.
 
 If your gateway serves tunnel runtime requests under a custom path, set
 `--control-plane.tunnel-base-path=/custom/tunnels` or set `Config.TunnelBasePath`

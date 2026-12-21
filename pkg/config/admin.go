@@ -19,6 +19,7 @@ import (
 // configuration: it needs an endpoint, optional TLS identity, an admin API key,
 // and the scoped organization/workspace headers required by the control plane.
 type AdminConfig struct {
+	TLSPolicy         tlsconfig.Policy
 	Residency         runtimeconfig.Residency
 	ClientCertificate *tlsconfig.ClientCertificate
 	BaseURL           *url.URL
@@ -83,6 +84,7 @@ func LoadAdminConfig(fs *pflag.FlagSet, lookupEnv func(string) (string, bool)) (
 	}
 
 	return &AdminConfig{
+		TLSPolicy:         endpoint.TLSPolicy,
 		Residency:         endpoint.Residency,
 		ClientCertificate: endpoint.ClientCertificate,
 		BaseURL:           endpoint.BaseURL,

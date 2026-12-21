@@ -312,13 +312,8 @@ func TestBuildMcpHTTPTransportRejectsInvalidExtraHeaders(t *testing.T) {
 				&config.LoggingConfig{},
 				sdkmetric.NewMeterProvider(),
 				nil,
-				nil,
-				"",
-				nil,
-				mustParseURL(t, "https://example.invalid/mcp"),
-				tc.extraHeaders,
-				tc.discoveryHeaders,
-				false,
+				config.MCPChannelBinding{ServerURL: mustParseURL(t, "https://example.invalid/mcp")},
+				&config.MCPConfig{ExtraHeaders: tc.extraHeaders, DiscoveryExtraHeaders: tc.discoveryHeaders},
 			)
 			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 				t.Fatalf("expected %q error, got %v", tc.wantErr, err)

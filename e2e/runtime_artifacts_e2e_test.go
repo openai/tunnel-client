@@ -3,12 +3,15 @@ package e2e_test
 import (
 	"bufio"
 	"context"
+	"crypto/tls"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -61,6 +64,74 @@ func TestRuntimeHTTPMCP(t *testing.T) {
 	assertRuntimeArtifactToolCall(t, controlPlane, mcpServer)
 
 	_ = proc.stop()
+}
+
+// Keep the control plane on TLS 1.3 and MCP on TLS 1.2. Raising only the
+// control-plane minimum must leave the MCP startup probe working.
+func TestRuntimeTLSMinimum(t *testing.T) {
+	runtimeSkipUnixSignals(t)
+	t.Parallel()
+
+	subjects := runtimeSubjectsWithBinaries(t, runtimeFullSubject(), runtimeCustomerSubject(), runtimeCloudflaredSubject())
+	for _, subject := range subjects {
+		for _, tc := range []struct {
+			name         string
+			flags        []string
+			rejectMCP    bool
+			wantWarnings int
+		}{
+			{name: "default"},
+			{name: "control_plane", flags: []string{"--control-plane.tls-min-version=1.3", "--tls-warn-below=1.3"}, wantWarnings: 1},
+			{name: "mcp", flags: []string{"--mcp.tls-min-version=1.3"}, rejectMCP: true},
+			{name: "global", flags: []string{"--tls-min-version=1.3"}, rejectMCP: true},
+		} {
+			t.Run(subject.name+"/"+tc.name, func(t *testing.T) {
+				t.Parallel()
+				control := mocktunnelservice.NewMockTunnelService(mocktunnelservice.WithTunnelID(runtimeArtifactTunnelID), mocktunnelservice.WithAPIKey(runtimeArtifactAPIKey))
+				control.Start(t)
+				mcp := mockmcpserver.NewMockMCPServer()
+				mcp.Start(t)
+				controlTLS := httptest.NewTLSServer(httputil.NewSingleHostReverseProxy(control.BaseURL()))
+				t.Cleanup(controlTLS.Close)
+				mcpTLS := httptest.NewUnstartedServer(httputil.NewSingleHostReverseProxy(mcp.BaseURL()))
+				mcpTLS.TLS = &tls.Config{MinVersion: tls.VersionTLS12, MaxVersion: tls.VersionTLS12}
+				mcpTLS.StartTLS()
+				t.Cleanup(mcpTLS.Close)
+				caPath := filepath.Join(t.TempDir(), "ca.pem")
+				ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: controlTLS.Certificate().Raw})
+				ca = append(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: mcpTLS.Certificate().Raw})...)
+				require.NoError(t, os.WriteFile(caPath, ca, 0o600))
+
+				profile, healthFile, _ := writeRuntimeCompatibilityProfileWithValues(t, controlTLS.URL, mcpTLS.URL, runtimeArtifactTunnelID)
+				args := []string{"run", "--config", profile, "--ca-bundle", caPath, "--mcp.oauth-discovery=disabled"}
+				proc := startRuntimeArtifact(t, subject.binary, append(args, tc.flags...)...)
+				base := waitForRuntimeArtifactHealthURL(t, proc, healthFile)
+				ctx, cancel := context.WithTimeout(t.Context(), runtimeArtifactSignalTimeout)
+				defer cancel()
+				require.NoError(t, control.WaitForHTTPRequests(ctx, 1, func(r mocktunnelservice.IncomingHTTPRequest) bool {
+					return strings.HasSuffix(r.Path, "/poll")
+				}))
+				signal, wantStatus := runtimeArtifactMCPReadySignal, http.StatusOK
+				if tc.rejectMCP {
+					signal, wantStatus = "failed to connect to mcp", http.StatusServiceUnavailable
+				}
+				waitForRuntimeArtifactOutput(t, proc, "MCP startup probe", signal)
+				require.Equal(t, tc.wantWarnings, strings.Count(proc.output.String(), "TLS version below configured warning threshold"))
+				client := &http.Client{Timeout: 2 * time.Second}
+				defer client.CloseIdleConnections()
+				require.Equal(t, wantStatus, runtimeArtifactStatus(t, client, base+"/readyz"))
+				status, metrics := runtimeArtifactResponse(t, client, base+"/metrics")
+				require.Equal(t, http.StatusOK, status)
+				require.Regexp(t, `(?m)^tunnel_client_tls_handshakes_total\{[^}]*scope="control_plane"[^}]*version="1\.3"[^}]*\} [1-9]`, metrics)
+				if tc.rejectMCP {
+					require.Empty(t, mcp.ReceivedHTTPRequests(), "version rejection must precede HTTP")
+					require.Regexp(t, `(?m)^tunnel_client_tls_handshake_failures_total\{[^}]*min_version="1\.3"[^}]*reason="protocol_version"[^}]*scope="mcp"[^}]*\} [1-9]`, metrics)
+				} else {
+					require.Regexp(t, `(?m)^tunnel_client_tls_handshakes_total\{[^}]*scope="mcp"[^}]*version="1\.2"[^}]*\} [1-9]`, metrics)
+				}
+			})
+		}
+	}
 }
 
 func TestRuntimeEmbeddedMCPStubModernDiscovery(t *testing.T) {
@@ -1109,12 +1180,15 @@ func runtimeArtifactEnvironment(overrides map[string]string) []string {
 		"CLOUDFLARED_TUNNEL_TOKEN":               {},
 		"CONTROL_PLANE_API_KEY":                  {},
 		"CONTROL_PLANE_EXIT_ON_REQUIRED_UPGRADE": {},
+		"CONTROL_PLANE_TLS_MIN_VERSION":          {},
 		"HARPOON_CAPTURE_PAYLOADS":               {},
+		"HARPOON_TLS_MIN_VERSION":                {},
 		"LOG_FILE":                               {},
 		"LOG_FORMAT":                             {},
 		"LOG_LEVEL":                              {},
 		"MCP_FORWARD_TRACE_CONTEXT":              {},
 		"MCP_STDIO_FAILURE_POLICY":               {},
+		"MCP_TLS_MIN_VERSION":                    {},
 		"OPEN_WEB_UI":                            {},
 		"OPENAI_API_KEY":                         {},
 		"ALL_PROXY":                              {},
@@ -1135,6 +1209,8 @@ func runtimeArtifactEnvironment(overrides map[string]string) []string {
 		"TUNNEL_CLIENT_CODEX_APP_SERVER_CWD":     {},
 		"TUNNEL_CLIENT_PROFILE":                  {},
 		"TUNNEL_CLIENT_PROFILE_FILE":             {},
+		"TUNNEL_CLIENT_TLS_MIN_VERSION":          {},
+		"TUNNEL_CLIENT_TLS_WARN_BELOW":           {},
 	}
 	for key := range overrides {
 		blocked[key] = struct{}{}

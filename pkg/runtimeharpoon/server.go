@@ -98,6 +98,7 @@ type Server struct {
 	cfg                       *runtimeconfig.HarpoonConfig
 	httpTransport             http.RoundTripper
 	loopbackTemplateTransport http.RoundTripper
+	newUnixTransport          func(string) (http.RoundTripper, error)
 	metrics                   *serverMetrics
 	instructions              string
 	registrars                []ToolRegistrar
@@ -251,20 +252,44 @@ func NewServer(cfg *runtimeconfig.HarpoonConfig, registry *Registry, logger *slo
 			return nil, errors.New("harpoon: initialize invocation binding")
 		}
 	}
+	// Build each socket transport from the original concrete transport. The
+	// Unix dialer must replace proxy selection before we apply the TLS policy.
+	policy := cfg.TLSPolicy
+	buildTransport := func(base http.RoundTripper, socket string) (http.RoundTripper, error) {
+		base, err := transport.ApplyUnixSocketPath(base, socket)
+		if err != nil {
+			return nil, err
+		}
+		base, err = transport.ApplyTLSPolicy(base, policy, socket != "")
+		if err != nil {
+			return nil, fmt.Errorf("harpoon: %w", err)
+		}
+		return transport.ObserveTLS(base, policy, "harpoon", logger, serverOpts.meterProvider), nil
+	}
+	httpTransport, err := buildTransport(serverOpts.httpTransport, "")
+	if err != nil {
+		return nil, err
+	}
 	// A separate transport prevents both environment and explicit Harpoon
 	// proxies from receiving local template requests or credentials.
-	loopbackTemplateTransport := &http.Transport{Proxy: nil}
+	loopbackTemplateTransport, err := buildTransport(&http.Transport{Proxy: nil}, "")
+	if err != nil {
+		return nil, err
+	}
 	return &Server{
 		logger:                    logger.With(tclog.FieldComponent, tclog.ComponentHarpoon),
 		registry:                  registry,
 		cfg:                       cfg,
-		httpTransport:             serverOpts.httpTransport,
+		httpTransport:             httpTransport,
 		loopbackTemplateTransport: loopbackTemplateTransport,
-		metrics:                   serverMetrics,
-		instructions:              serverOpts.instructions,
-		registrars:                append([]ToolRegistrar(nil), serverOpts.registrars...),
-		observers:                 append([]CallObserver(nil), serverOpts.observers...),
-		policyBindingKey:          append([]byte(nil), serverOpts.policyBindingKey...),
+		newUnixTransport: func(socket string) (http.RoundTripper, error) {
+			return buildTransport(serverOpts.httpTransport, socket)
+		},
+		metrics:          serverMetrics,
+		instructions:     serverOpts.instructions,
+		registrars:       append([]ToolRegistrar(nil), serverOpts.registrars...),
+		observers:        append([]CallObserver(nil), serverOpts.observers...),
+		policyBindingKey: append([]byte(nil), serverOpts.policyBindingKey...),
 	}, nil
 }
 
@@ -959,7 +984,7 @@ func (s *Server) transportForURL(targetURL *url.URL) (http.RoundTripper, error) 
 	if httpTransport, ok := s.unixBySocket[target.UnixSocketPath]; ok {
 		return httpTransport, nil
 	}
-	httpTransport, err := transport.ApplyUnixSocketPath(s.httpTransport, target.UnixSocketPath)
+	httpTransport, err := s.newUnixTransport(target.UnixSocketPath)
 	if err != nil {
 		return nil, err
 	}

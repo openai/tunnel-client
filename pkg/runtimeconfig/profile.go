@@ -342,6 +342,22 @@ func expandHome(path string, lookupEnv func(string) (string, bool)) (string, err
 }
 
 func validateFileConfigSyntax(c fileConfig) error {
+	// Check the profile in isolation. At startup, flags and environment
+	// variables take precedence before the same policies are resolved.
+	tlsEnv := c.tlsEnv()
+	lookupTLS := func(key string) (string, bool) {
+		value, ok := tlsEnv[key]
+		return value, ok
+	}
+	for _, scope := range []struct{ flag, env string }{
+		{"control-plane.tls-min-version", "CONTROL_PLANE_TLS_MIN_VERSION"},
+		{"mcp.tls-min-version", "MCP_TLS_MIN_VERSION"},
+		{"harpoon.tls-min-version", "HARPOON_TLS_MIN_VERSION"},
+	} {
+		if _, err := resolveTLSPolicy(nil, lookupTLS, scope.flag, scope.env); err != nil {
+			return err
+		}
+	}
 	if basePath := c.ControlPlane.TunnelBasePath; basePath != nil {
 		raw := strings.TrimSpace(*basePath)
 		lower := strings.ToLower(raw)

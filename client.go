@@ -93,6 +93,18 @@ type Config struct {
 	// names are case-insensitive, and conflicting case variants are rejected.
 	ControlPlaneExtraHeaders map[string]string
 
+	// TLSMinVersion requires HTTPS for the control plane and any proxy.
+	// Use "1.2" or "1.3". Empty values preserve the transport defaults.
+	// The caller manages TLS on the injected MCP transport.
+	TLSMinVersion string
+	// ControlPlaneTLSMinVersion requires HTTPS for the control plane and
+	// permits HTTP CONNECT when TLSMinVersion is empty. It can only raise
+	// the global minimum.
+	ControlPlaneTLSMinVersion string
+	// TLSWarnBelow warns on negotiated versions below "1.2" or "1.3"
+	// without changing the minimum. An empty value disables warnings.
+	TLSWarnBelow string
+
 	// MaxInFlightRequests controls the bounded control-plane command queue.
 	// Zero uses the same default as the tunnel-client CLI.
 	MaxInFlightRequests int
@@ -311,6 +323,13 @@ func buildConfig(cfg Config) (*config.Config, error) {
 		}
 		return nil, fmt.Errorf("tunnel-client: %w", err)
 	}
+	policy, err := tlsconfig.ResolvePolicy(cfg.TLSMinVersion, cfg.ControlPlaneTLSMinVersion, cfg.TLSWarnBelow)
+	if err != nil {
+		return nil, fmt.Errorf("tunnel-client: %w", err)
+	}
+	if err := policy.ValidateURL(baseURL, false); err != nil {
+		return nil, fmt.Errorf("tunnel-client: control-plane base URL: %w", err)
+	}
 	var clientCertificate *tlsconfig.ClientCertificate
 	if cfg.ControlPlaneClientCertificate != nil {
 		if len(cfg.ControlPlaneClientCertificate.Certificate) == 0 || cfg.ControlPlaneClientCertificate.PrivateKey == nil {
@@ -357,6 +376,7 @@ func buildConfig(cfg Config) (*config.Config, error) {
 	return &config.Config{
 		ControlPlane: config.ControlPlaneConfig{
 			Residency:             cfg.ControlPlaneResidency,
+			TLSPolicy:             policy,
 			ClientCertificate:     clientCertificate,
 			TraceContextEnabled:   cfg.Tracing.Enabled,
 			BaseURL:               baseURL,

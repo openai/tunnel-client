@@ -109,6 +109,7 @@ func runtimeConfig(cfg *config.HarpoonConfig) *runtimeconfig.HarpoonConfig {
 		return nil
 	}
 	return &runtimeconfig.HarpoonConfig{
+		TLSPolicy:            cfg.TLSPolicy,
 		AllowPlaintextHTTP:   cfg.AllowPlaintextHTTP,
 		MaxResponseBytes:     cfg.MaxResponseBytes,
 		MaxRedirects:         cfg.MaxRedirects,

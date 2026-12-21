@@ -2,16 +2,20 @@ package admin
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/openai/tunnel-client/pkg/clientinstance"
 	"github.com/openai/tunnel-client/pkg/config"
+	"github.com/openai/tunnel-client/pkg/tlsconfig"
 	"github.com/openai/tunnel-client/pkg/version"
 )
 
@@ -62,6 +66,38 @@ func TestAdminTunnelClientCreateAndGet(t *testing.T) {
 	}
 	if fetched.Name != "n" || fetched.RequestID != "req_get_123" {
 		t.Fatalf("unexpected get response %+v", fetched)
+	}
+}
+
+func TestAdminTLSMinimum(t *testing.T) {
+	t.Parallel()
+	var requests atomic.Int32
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		_, _ = w.Write([]byte(`{"id":"tunnel_1"}`))
+	}))
+	server.TLS = &tls.Config{MaxVersion: tls.VersionTLS12}
+	server.StartTLS()
+	t.Cleanup(server.Close)
+	roots := x509.NewCertPool()
+	roots.AddCert(server.Certificate())
+	for _, minimum := range []uint16{tls.VersionTLS12, tls.VersionTLS13} {
+		client, err := NewAdminTunnelClient(&config.AdminConfig{
+			BaseURL:   mustParseURL(t, server.URL),
+			AdminKey:  "fixture-key",
+			TLS:       &tlsconfig.Bundle{RootCAs: roots},
+			TLSPolicy: tlsconfig.Policy{MinVersion: minimum},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = client.GetTunnel(t.Context(), "tunnel_1")
+		if (err != nil) != (minimum == tls.VersionTLS13) {
+			t.Fatalf("unexpected admin result with %s minimum: %v", tls.VersionName(minimum), err)
+		}
+	}
+	if got := requests.Load(); got != 1 {
+		t.Fatalf("expected just the TLS 1.2 request, got %d requests", got)
 	}
 }
 

@@ -5,6 +5,16 @@ Recommended flow:
   tunnel-client doctor --profile <name> --explain
   tunnel-client doctor --profile <name> --json
 
+Optional TLS checks:
+  tunnel-client doctor --profile <name> --tls-warn-below=1.3
+  tunnel-client doctor --profile <name> --tls-min-version=1.3
+
+  A warning threshold or minimum enables checks for the selected scopes.
+  Doctor reports negotiated TLS on the control plane and each HTTPS MCP
+  channel, including HTTPS proxy handshakes. WARN is advisory. FAIL exits 2.
+  Doctor does not poll or invoke Harpoon targets. Check any connections
+  beyond a TLS-terminating proxy separately.
+
 Canonical setup URLs:
   Tunnels management: https://platform.openai.com/settings/organization/tunnels
   Organization roles: https://platform.openai.com/settings/organization/people/roles

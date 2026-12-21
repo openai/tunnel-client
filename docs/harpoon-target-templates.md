@@ -12,6 +12,8 @@ on that template and use a literal loopback IP with an explicit port, such as
 plaintext exact-URL targets and does not require `harpoon.allow_plaintext_http`.
 Loopback template calls always connect directly, ignoring configured and
 environment HTTP proxies so fixed credentials stay on the local connection.
+An explicit [global or Harpoon TLS minimum](configuration.md#outbound-tls-versions)
+requires HTTPS even for loopback templates.
 
 Templates require `config_version: 2` and `template.version: 1`. Existing
 exact-URL targets can share the same file. A target must have either `url` or

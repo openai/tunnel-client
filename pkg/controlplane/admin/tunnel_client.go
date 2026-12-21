@@ -7,8 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"time"
 
@@ -82,6 +84,12 @@ func NewAdminTunnelClient(cfg *config.AdminConfig) (*AdminTunnelClient, error) {
 	if err != nil {
 		return nil, err
 	}
+	transport, err = tctransport.ApplyTLSPolicy(transport, cfg.TLSPolicy, false)
+	if err != nil {
+		return nil, err
+	}
+	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
+	transport = tctransport.ObserveTLS(transport, cfg.TLSPolicy, "control_plane", logger, nil)
 	client := &http.Client{Timeout: defaultTimeout, Transport: transport}
 	if cfg.Residency != "" {
 		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }

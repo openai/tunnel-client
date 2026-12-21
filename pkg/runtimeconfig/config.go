@@ -294,6 +294,7 @@ type RuntimeConfig struct {
 
 // ControlPlaneConfig defines how the client reaches the tunnel control plane.
 type ControlPlaneConfig struct {
+	TLSPolicy             tlsconfig.Policy
 	TraceContextEnabled   bool
 	Residency             Residency
 	BaseURL               *url.URL
@@ -392,6 +393,7 @@ type CloudflaredConfig struct {
 // MCPChannelBinding first, then projected to the legacy fields only for
 // compatibility.
 type MCPConfig struct {
+	TLSPolicy           tlsconfig.Policy
 	TraceContextEnabled bool
 	ServerURL           *url.URL
 	UnixSocketPath      string
@@ -517,6 +519,7 @@ func (c *MCPConfig) MainChannelBinding() *MCPChannelBinding {
 
 // HarpoonConfig captures configuration for the embedded harpoon MCP server.
 type HarpoonConfig struct {
+	TLSPolicy            tlsconfig.Policy
 	AllowPlaintextHTTP   bool
 	MaxResponseBytes     int
 	MaxRedirects         int
@@ -708,6 +711,7 @@ func RegisterFlags(fs *pflag.FlagSet, flavor Flavor) {
 	fs.Bool("mcp.forward-trace-context", false, "Opt in to forwarding traceparent/tracestate through MCP params._meta over stdio and HTTP (env.MCP_FORWARD_TRACE_CONTEXT)")
 	fs.Bool("tracing.enabled", false, "Opt in to local request tracing (env.TRACING_ENABLED)")
 	fs.String("tracing.file", "", "New local JSONL trace file, required when tracing is enabled (env.TRACING_FILE)")
+	fs.String("mcp.tls-min-version", "", "Minimum TLS version for MCP and OAuth discovery (1.2 or 1.3, env.MCP_TLS_MIN_VERSION)")
 	fs.String("mcp.http-proxy", "", "Outbound HTTP proxy for MCP (format <url|env:VAR>)")
 	fs.String("mcp.client-cert", "", "Path to PEM client certificate for MCP mTLS (format <path|env:VAR>) (env.MCP_CLIENT_CERT)")
 	fs.String("mcp.client-key", "", "Path to PEM client private key for MCP mTLS (format <path|env:VAR>) (env.MCP_CLIENT_KEY)")
@@ -723,6 +727,7 @@ func RegisterFlags(fs *pflag.FlagSet, flavor Flavor) {
 	fs.Bool("harpoon.allow-plaintext-http", false, "Allow http:// harpoon targets and redirects (env.HARPOON_ALLOW_PLAINTEXT_HTTP)")
 	fs.Int("harpoon.max-response-bytes", DefaultHarpoonMaxResponseBytes, "Maximum harpoon response size in bytes (env.HARPOON_MAX_RESPONSE_BYTES)")
 	fs.Int("harpoon.max-redirects", DefaultHarpoonMaxRedirects, "Maximum number of harpoon redirects (env.HARPOON_MAX_REDIRECTS)")
+	fs.String("harpoon.tls-min-version", "", "Minimum TLS version for Harpoon and forwarded OAuth requests (1.2 or 1.3, env.HARPOON_TLS_MIN_VERSION)")
 	fs.String("harpoon.http-proxy", "", "Outbound HTTP proxy for Harpoon requests (format <url|env:VAR>)")
 	fs.StringArray("harpoon.additional-transport", nil, "Additional harpoon transports (http-streamable) (env.HARPOON_ADDITIONAL_TRANSPORTS)")
 	fs.StringArray("harpoon.hosts-include-suffix", nil, "Host suffixes treated as private for Harpoon auto-registration (repeatable) (env.HARPOON_HOSTS_INCLUDE_SUFFIX)")
@@ -743,14 +748,14 @@ func RegisterFlags(fs *pflag.FlagSet, flavor Flavor) {
 
 // LoadFromFlagSet builds normal runtime configuration from parsed flags.
 func LoadFromFlagSet(fs *pflag.FlagSet, lookupEnv func(string) (string, bool)) (*Config, error) {
-	cfg, _, _, err := loadRuntimeFromFlagSet(fs, lookupEnv, FlavorRuntime, "")
+	cfg, _, _, err := loadRuntimeFromFlagSet(fs, lookupEnv, FlavorRuntime, "", "")
 	return cfg, err
 }
 
 // LoadCloudflaredFromFlagSet builds runtime-cloudflared configuration from
 // parsed flags, adding only the approved companion settings.
 func LoadCloudflaredFromFlagSet(fs *pflag.FlagSet, lookupEnv func(string) (string, bool)) (*CloudflaredConfig, error) {
-	runtimeCfg, fileValues, effectiveLookup, err := loadRuntimeFromFlagSet(fs, lookupEnv, FlavorRuntimeCloudflared, "")
+	runtimeCfg, fileValues, effectiveLookup, err := loadRuntimeFromFlagSet(fs, lookupEnv, FlavorRuntimeCloudflared, "", "")
 	if err != nil {
 		return nil, err
 	}
@@ -777,7 +782,13 @@ func LoadFullFromFlagSet(fs *pflag.FlagSet, lookupEnv func(string) (string, bool
 // Configured targets still undergo normal parsing and duplicate validation.
 // An empty URL preserves ordinary full-client configuration loading.
 func LoadFullFromFlagSetWithMainMCPServerURL(fs *pflag.FlagSet, lookupEnv func(string) (string, bool), mainServerURL string) (*Config, CloudflaredSettings, LoadContext, error) {
-	runtimeCfg, fileValues, effectiveLookup, err := loadRuntimeFromFlagSet(fs, lookupEnv, FlavorFull, mainServerURL)
+	return LoadFullFromFlagSetWithMainMCPServer(fs, lookupEnv, mainServerURL, "")
+}
+
+// LoadFullFromFlagSetWithMainMCPServer configures the replacement main server's
+// optional Unix socket before proxy selection and TLS validation.
+func LoadFullFromFlagSetWithMainMCPServer(fs *pflag.FlagSet, lookupEnv func(string) (string, bool), mainServerURL, mainUnixSocket string) (*Config, CloudflaredSettings, LoadContext, error) {
+	runtimeCfg, fileValues, effectiveLookup, err := loadRuntimeFromFlagSet(fs, lookupEnv, FlavorFull, mainServerURL, mainUnixSocket)
 	if err != nil {
 		return nil, CloudflaredSettings{}, LoadContext{}, err
 	}
@@ -801,7 +812,7 @@ func LoadFullFromFlagSetWithMainMCPServerURL(fs *pflag.FlagSet, lookupEnv func(s
 	return runtimeCfg, cloudflared, context, nil
 }
 
-func loadRuntimeFromFlagSet(fs *pflag.FlagSet, lookupEnv func(string) (string, bool), flavor Flavor, mainServerURL string) (*Config, *fileConfigValues, func(string) (string, bool), error) {
+func loadRuntimeFromFlagSet(fs *pflag.FlagSet, lookupEnv func(string) (string, bool), flavor Flavor, mainServerURL, mainUnixSocket string) (*Config, *fileConfigValues, func(string) (string, bool), error) {
 	if lookupEnv == nil {
 		lookupEnv = os.LookupEnv
 	}
@@ -836,8 +847,15 @@ func loadRuntimeFromFlagSet(fs *pflag.FlagSet, lookupEnv func(string) (string, b
 	if err != nil {
 		return nil, nil, lookupEnv, err
 	}
-	mcp, err := buildMCPConfig(fs, lookupEnv, globalProxy, globalProxySource, mainServerURL)
+	mcp, err := buildMCPConfig(fs, lookupEnv, globalProxy, globalProxySource, mainServerURL, mainUnixSocket)
 	if err != nil {
+		return nil, nil, lookupEnv, err
+	}
+	mcp.TLSPolicy, err = resolveTLSPolicy(fs, lookupEnv, "mcp.tls-min-version", "MCP_TLS_MIN_VERSION")
+	if err != nil {
+		return nil, nil, lookupEnv, err
+	}
+	if err := mcp.validateTLS(); err != nil {
 		return nil, nil, lookupEnv, err
 	}
 	mcp.ForwardRequestID = forwardRequestID
@@ -865,6 +883,13 @@ func loadRuntimeFromFlagSet(fs *pflag.FlagSet, lookupEnv func(string) (string, b
 		if err != nil {
 			return nil, nil, lookupEnv, fmt.Errorf("parse config file %s: %w", fileValues.Path, err)
 		}
+	}
+	harpoon.TLSPolicy, err = resolveTLSPolicy(fs, lookupEnv, "harpoon.tls-min-version", "HARPOON_TLS_MIN_VERSION")
+	if err != nil {
+		return nil, nil, lookupEnv, err
+	}
+	if err := harpoon.validateTLS(); err != nil {
+		return nil, nil, lookupEnv, err
 	}
 	for _, target := range harpoon.Targets {
 		if target.Template == nil {
@@ -1112,10 +1137,12 @@ func registerTLSFlags(fs *pflag.FlagSet) {
 	if fs == nil {
 		return
 	}
+	fs.String("tls-min-version", "", "Require HTTPS destinations and proxies with this minimum TLS version (1.2 or 1.3, env.TUNNEL_CLIENT_TLS_MIN_VERSION)")
+	fs.String("tls-warn-below", "", "Warn on successful TLS handshakes below this version (1.2 or 1.3, env.TUNNEL_CLIENT_TLS_WARN_BELOW)")
 	fs.String("ca-bundle", "", "Path to PEM CA bundle for outbound TLS trust (additive to system trust) (env.CA_BUNDLE)")
 }
 
-// RegisterTLSFlags exposes the shared CA-bundle flag for narrow adapters such
+// RegisterTLSFlags exposes global TLS settings for narrow adapters such
 // as the full client's administrative command surface.
 func RegisterTLSFlags(fs *pflag.FlagSet) { registerTLSFlags(fs) }
 
@@ -1282,8 +1309,12 @@ func getControlPlaneAPIKey(flagValue string, lookupEnv func(string) (string, boo
 	return "", nil
 }
 
+// ControlPlaneSocketEnv selects a local runtime socket in integration environments.
+const ControlPlaneSocketEnv = "TUNNEL_INTEGRATION_TUNNEL_SERVICE_SOCKET_PATH"
+
 func buildControlPlaneConfig(fs *pflag.FlagSet, lookupEnv func(string) (string, bool), globalProxy *url.URL, globalProxySource ProxySource) (ControlPlaneConfig, error) {
-	endpoint, err := BuildControlPlaneEndpoint(fs, lookupEnv)
+	socketPath, _ := lookupEnv(ControlPlaneSocketEnv)
+	endpoint, err := buildControlPlaneEndpoint(fs, lookupEnv, socketPath != "")
 	if err != nil {
 		return ControlPlaneConfig{}, err
 	}
@@ -1439,7 +1470,7 @@ func buildControlPlaneConfig(fs *pflag.FlagSet, lookupEnv func(string) (string, 
 	if err != nil {
 		return ControlPlaneConfig{}, err
 	}
-	tokenProvider, err := controlPlaneTokenProvider(apiKey, providerID, serviceAccountID, baseURL)
+	tokenProvider, err := controlPlaneTokenProvider(apiKey, providerID, serviceAccountID, baseURL, endpoint.TLSPolicy)
 	if err != nil {
 		return ControlPlaneConfig{}, err
 	}
@@ -1449,6 +1480,11 @@ func buildControlPlaneConfig(fs *pflag.FlagSet, lookupEnv func(string) (string, 
 		return ControlPlaneConfig{}, err
 	}
 
+	if socketPath != "" {
+		httpProxy, httpProxySource = nil, ProxySourceIgnored
+	} else if err := endpoint.TLSPolicy.ValidateProxy(httpProxy); err != nil {
+		return ControlPlaneConfig{}, fmt.Errorf("control-plane.http-proxy: %w", err)
+	}
 	extraHeaders, err := buildControlPlaneExtraHeaders(fs, lookupEnv)
 	if err != nil {
 		return ControlPlaneConfig{}, err
@@ -1459,6 +1495,8 @@ func buildControlPlaneConfig(fs *pflag.FlagSet, lookupEnv func(string) (string, 
 	}
 
 	return ControlPlaneConfig{
+		UnixSocketPath:         socketPath,
+		TLSPolicy:              endpoint.TLSPolicy,
 		Residency:              endpoint.Residency,
 		BaseURL:                baseURL,
 		URLPath:                controlPlaneURLPath,
@@ -2100,7 +2138,7 @@ func resolveDisableOAuthDiscovery(fs *pflag.FlagSet, lookupEnv func(string) (str
 	return false, nil
 }
 
-func buildMCPConfig(fs *pflag.FlagSet, lookupEnv func(string) (string, bool), globalProxy *url.URL, globalProxySource ProxySource, mainServerURL string) (MCPConfig, error) {
+func buildMCPConfig(fs *pflag.FlagSet, lookupEnv func(string) (string, bool), globalProxy *url.URL, globalProxySource ProxySource, mainServerURL, mainUnixSocket string) (MCPConfig, error) {
 	commandEntries, err := resolveMCPEntries(fs, lookupEnv, "mcp.command", "MCP_COMMAND")
 	if err != nil {
 		return MCPConfig{}, err
@@ -2119,6 +2157,7 @@ func buildMCPConfig(fs *pflag.FlagSet, lookupEnv func(string) (string, bool), gl
 		if err != nil {
 			return MCPConfig{}, err
 		}
+		mainBinding.UnixSocketPath = mainUnixSocket
 		mainIndex := slices.IndexFunc(bindings, func(binding MCPChannelBinding) bool {
 			return binding.Channel.Canonical() == types.DefaultChannel
 		})

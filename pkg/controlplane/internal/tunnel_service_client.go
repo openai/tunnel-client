@@ -41,7 +41,6 @@ import (
 
 const (
 	maxControlPlaneErrorBodySize          = 64 * 1024
-	tunnelIntegrationSocketEnv            = "TUNNEL_INTEGRATION_TUNNEL_SERVICE_SOCKET_PATH"
 	defaultResponseRetryAttempts          = 3
 	defaultManagedCloudflareRetryAttempts = 3
 	// The default tunnel-service route clamps requested poll waits below five
@@ -199,13 +198,8 @@ func NewTunnelServiceClient(ctx context.Context, cfg *runtimeconfig.ControlPlane
 }
 
 func controlPlaneUsesProxy(cfg *runtimeconfig.ControlPlaneConfig, proxyFromEnvironment func(*http.Request) (*url.URL, error), lookupEnv func(string) (string, bool)) bool {
-	if cfg == nil || cfg.BaseURL == nil || cfg.UnixSocketPath != "" {
+	if cfg == nil || cfg.BaseURL == nil || controlplane.UnixSocketPath(cfg, lookupEnv) != "" {
 		return false
-	}
-	if lookupEnv != nil {
-		if socketPath, ok := lookupEnv(tunnelIntegrationSocketEnv); ok && socketPath != "" {
-			return false
-		}
 	}
 	if cfg.HTTPProxy != nil {
 		return true
@@ -559,23 +553,7 @@ func buildControlPlaneTransport(cfg *runtimeconfig.ControlPlaneConfig, tlsBundle
 	if err != nil {
 		return nil, fmt.Errorf("controlplane client: %w", err)
 	}
-	base, err := tctransport.CloneDefaultWithBundle(tlsBundle)
-	if err != nil {
-		return nil, fmt.Errorf("controlplane client: %w", err)
-	}
-	base, err = tctransport.ApplyClientCertificate(base, cfg.ClientCertificate)
-	if err != nil {
-		return nil, fmt.Errorf("controlplane client: %w", err)
-	}
-	base, err = tctransport.ApplyProxy(base, cfg.HTTPProxy)
-	if err != nil {
-		return nil, fmt.Errorf("controlplane client: %w", err)
-	}
-	socketPath := cfg.UnixSocketPath
-	if socketPath == "" {
-		socketPath = os.Getenv(tunnelIntegrationSocketEnv)
-	}
-	base, err = tctransport.ApplyUnixSocketPath(base, socketPath)
+	base, err := controlplane.NewHTTPTransport(cfg, tlsBundle)
 	if err != nil {
 		return nil, fmt.Errorf("controlplane client: %w", err)
 	}
@@ -589,6 +567,7 @@ func buildControlPlaneTransport(cfg *runtimeconfig.ControlPlaneConfig, tlsBundle
 			base, pool = recovering, recovering
 		}
 	}
+	base = tctransport.ObserveTLS(base, cfg.TLSPolicy, "control_plane", logger, meterProvider)
 	base = newResponseReceiptRoundTripper(base)
 	base = tcmetrics.WithHTTPClientMetricAttributes(base)
 	instrumentationOptions := []otelhttp.Option{otelhttp.WithMeterProvider(meterProvider)}

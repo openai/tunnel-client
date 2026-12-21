@@ -118,6 +118,7 @@ func parseControlPlaneBaseURL(raw string) (*url.URL, error) {
 // RegisterControlPlaneEndpointFlags installs the common endpoint and client
 // certificate options without requiring runtime tunnel or MCP settings.
 func RegisterControlPlaneEndpointFlags(fs *pflag.FlagSet) {
+	fs.String("control-plane.tls-min-version", "", "Minimum TLS version for the control plane (1.2 or 1.3, env.CONTROL_PLANE_TLS_MIN_VERSION)")
 	fs.String("control-plane.base-url", defaultControlPlaneBaseURL, "Tunnel control-plane base URL (env.CONTROL_PLANE_BASE_URL)")
 	fs.String("control-plane.residency", "", "Select a control-plane residency endpoint: "+residencyValues+" (env.CONTROL_PLANE_RESIDENCY); service availability is independent")
 	fs.String("control-plane.client-cert", "", "Path to PEM client certificate for control-plane mTLS (format <path|env:VAR|file:/path>) (env.CONTROL_PLANE_CLIENT_CERT)")
@@ -126,14 +127,18 @@ func RegisterControlPlaneEndpointFlags(fs *pflag.FlagSet) {
 
 // ControlPlaneEndpoint is the resolved endpoint and its independent TLS identity.
 type ControlPlaneEndpoint struct {
+	TLSPolicy         tlsconfig.Policy
 	Residency         Residency
 	BaseURL           *url.URL
 	ClientCertificate *tlsconfig.ClientCertificate
 }
 
-// BuildControlPlaneEndpoint applies flag/environment precedence. Runtime callers
-// pass the existing environment lookup overlaid on YAML/profile values.
+// BuildControlPlaneEndpoint resolves a network endpoint for management calls.
 func BuildControlPlaneEndpoint(fs *pflag.FlagSet, lookupEnv func(string) (string, bool)) (ControlPlaneEndpoint, error) {
+	return buildControlPlaneEndpoint(fs, lookupEnv, false)
+}
+
+func buildControlPlaneEndpoint(fs *pflag.FlagSet, lookupEnv func(string) (string, bool), unixSocket bool) (ControlPlaneEndpoint, error) {
 	if lookupEnv == nil {
 		lookupEnv = os.LookupEnv
 	}
@@ -156,5 +161,15 @@ func BuildControlPlaneEndpoint(fs *pflag.FlagSet, lookupEnv func(string) (string
 	endpoint.ClientCertificate = certificate
 	rawBaseURL := firstSet(getValue(fs, "control-plane.base-url"), envOrDefault(lookupEnv, "CONTROL_PLANE_BASE_URL", ""))
 	endpoint.BaseURL, err = ResolveControlPlaneBaseURL(rawBaseURL, endpoint.Residency, certificate != nil)
-	return endpoint, err
+	if err != nil {
+		return endpoint, err
+	}
+	endpoint.TLSPolicy, err = resolveTLSPolicy(fs, lookupEnv, "control-plane.tls-min-version", "CONTROL_PLANE_TLS_MIN_VERSION")
+	if err != nil {
+		return endpoint, err
+	}
+	if err := endpoint.TLSPolicy.ValidateURL(endpoint.BaseURL, unixSocket); err != nil {
+		return endpoint, fmt.Errorf("control-plane.base-url: %w", err)
+	}
+	return endpoint, nil
 }

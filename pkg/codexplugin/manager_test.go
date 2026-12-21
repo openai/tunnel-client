@@ -2,12 +2,14 @@ package codexplugin
 
 import (
 	"crypto/sha256"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -176,6 +178,52 @@ func TestManagerResidencyEndpoint(t *testing.T) {
 	require.Equal(t, "https://eu.api.openai.com", endpoint.BaseURL.String())
 	_, err = manager.controlPlaneEndpoint("https://api.openai.com")
 	require.ErrorContains(t, err, "conflicts")
+}
+
+func TestManagerAdminGlobalTLSMinimumRejectsPlaintextProfile(t *testing.T) {
+	t.Parallel()
+	manager := NewManager(testLookupEnv(map[string]string{"TUNNEL_CLIENT_TLS_MIN_VERSION": "1.3"}), session.Runtime{})
+	_, err := manager.controlPlaneProfileEndpoint("", "http://gateway.example")
+	require.ErrorContains(t, err, "control-plane.base-url")
+}
+
+func TestManagerAdminTLSMinimum(t *testing.T) {
+	t.Parallel()
+	// Check the actual offer, independently of certificate verification.
+	var offered13, offered12 atomic.Bool
+	server := httptest.NewUnstartedServer(http.NotFoundHandler())
+	server.TLS = &tls.Config{
+		MaxVersion: tls.VersionTLS12,
+		GetConfigForClient: func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+			offered13.Store(slices.Contains(hello.SupportedVersions, tls.VersionTLS13))
+			offered12.Store(slices.Contains(hello.SupportedVersions, tls.VersionTLS12))
+			return nil, nil
+		},
+	}
+	server.StartTLS()
+	t.Cleanup(server.Close)
+	manager := NewManager(testLookupEnv(map[string]string{
+		"CONTROL_PLANE_TLS_MIN_VERSION": "1.3",
+		"OPENAI_ADMIN_KEY":              "test-key",
+	}), session.Runtime{})
+	client, err := manager.newAdminClient(effectiveAdminProfile{ControlPlaneBaseURL: server.URL}, defaultAdminKeyRef)
+	require.NoError(t, err)
+	_, err = client.GetTunnel(t.Context(), "tunnel_123")
+	require.Error(t, err)
+	require.True(t, offered13.Load())
+	require.False(t, offered12.Load())
+}
+
+func TestRuntimeLaunchEnvOverridesPreservesTLSSettings(t *testing.T) {
+	t.Parallel()
+	settings := map[string]string{
+		"TUNNEL_CLIENT_TLS_MIN_VERSION": "1.2",
+		"TUNNEL_CLIENT_TLS_WARN_BELOW":  "1.3",
+		"CONTROL_PLANE_TLS_MIN_VERSION": "1.3",
+		"MCP_TLS_MIN_VERSION":           "1.3",
+		"HARPOON_TLS_MIN_VERSION":       "1.2",
+	}
+	require.Equal(t, settings, runtimeLaunchEnvOverrides("file:/runtime-key", testLookupEnv(settings)))
 }
 
 func TestRuntimeLaunchEnvOverridesPreservesResidency(t *testing.T) {

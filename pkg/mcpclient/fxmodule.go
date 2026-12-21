@@ -538,46 +538,62 @@ func (w slogWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-func buildMcpHTTPTransport(logger *slog.Logger, loggingCfg *runtimeconfig.LoggingConfig, meterProvider *sdkmetric.MeterProvider, tlsBundle *tlsconfig.Bundle, clientCertificate *tlsconfig.ClientCertificate, unixSocketPath string, proxyURL *url.URL, serverURL *url.URL, extraHeaders map[string]string, discoveryExtraHeaders map[string]string, localTracing bool) (http.RoundTripper, error) {
+// NewHTTPTransport builds the shared network transport for an MCP binding and
+// its OAuth discovery and diagnostic requests. Callers own redirect and header policies.
+func NewHTTPTransport(binding runtimeconfig.MCPChannelBinding, bundle *tlsconfig.Bundle, policy tlsconfig.Policy) (http.RoundTripper, error) {
+	base, err := tctransport.CloneDefaultWithBundle(bundle)
+	if err != nil {
+		return nil, fmt.Errorf("mcpclient: %w", err)
+	}
+	base, err = tctransport.ApplyProxy(base, binding.HTTPProxy)
+	if err != nil {
+		return nil, fmt.Errorf("mcpclient: %w", err)
+	}
+	base, err = tctransport.ApplyUnixSocketPath(base, binding.UnixSocketPath)
+	if err != nil {
+		return nil, fmt.Errorf("mcpclient: %w", err)
+	}
+	// Trusted OAuth origins inherit the TLS policy without inheriting the MCP certificate.
+	base, err = tctransport.ApplyTLSPolicy(base, policy, binding.UnixSocketPath != "")
+	if err != nil {
+		return nil, fmt.Errorf("mcpclient: %w", err)
+	}
+	if binding.ClientCertificate != nil {
+		mtlsBase, err := tctransport.ApplyClientCertificate(base, binding.ClientCertificate)
+		if err != nil {
+			return nil, fmt.Errorf("mcpclient: %w", err)
+		}
+		base = &originScopedRoundTripper{
+			serverURL:                binding.ServerURL,
+			withClientCertificate:    mtlsBase,
+			withoutClientCertificate: base,
+		}
+	}
+	return base, nil
+}
+
+func buildMcpHTTPTransport(logger *slog.Logger, loggingCfg *runtimeconfig.LoggingConfig, meterProvider *sdkmetric.MeterProvider, tlsBundle *tlsconfig.Bundle, binding runtimeconfig.MCPChannelBinding, cfg *runtimeconfig.MCPConfig) (http.RoundTripper, error) {
 	// Order matters (outermost to innermost):
 	//   1. Static headers apply operator headers to the configured MCP origin.
 	//   2. Forwarding injects per-request connector headers last so they win conflicts.
 	//   3. Logging wraps otel instrumentation so raw dumps include final headers.
 	//   4. otelhttp instrumentation and its route labeler sit close to the network to record final calls.
-	extraHeaders, err := runtimeconfig.NormalizeExtraHeaders("MCP extra headers", extraHeaders)
+	extraHeaders, err := runtimeconfig.NormalizeExtraHeaders("MCP extra headers", cfg.ExtraHeaders)
 	if err != nil {
 		return nil, fmt.Errorf("mcpclient: %w", err)
 	}
-	discoveryExtraHeaders, err = runtimeconfig.NormalizeExtraHeaders("MCP discovery extra headers", discoveryExtraHeaders)
+	discoveryExtraHeaders, err := runtimeconfig.NormalizeExtraHeaders("MCP discovery extra headers", cfg.DiscoveryExtraHeaders)
 	if err != nil {
 		return nil, fmt.Errorf("mcpclient: %w", err)
 	}
-	base, err := tctransport.CloneDefaultWithBundle(tlsBundle)
+	base, err := NewHTTPTransport(binding, tlsBundle, cfg.TLSPolicy)
 	if err != nil {
-		return nil, fmt.Errorf("mcpclient: %w", err)
+		return nil, err
 	}
-	base, err = tctransport.ApplyProxy(base, proxyURL)
-	if err != nil {
-		return nil, fmt.Errorf("mcpclient: %w", err)
-	}
-	base, err = tctransport.ApplyUnixSocketPath(base, unixSocketPath)
-	if err != nil {
-		return nil, fmt.Errorf("mcpclient: %w", err)
-	}
-	if clientCertificate != nil {
-		mtlsBase, err := tctransport.ApplyClientCertificate(base, clientCertificate)
-		if err != nil {
-			return nil, fmt.Errorf("mcpclient: %w", err)
-		}
-		base = &originScopedRoundTripper{
-			serverURL:                serverURL,
-			withClientCertificate:    mtlsBase,
-			withoutClientCertificate: base,
-		}
-	}
+	base = tctransport.ObserveTLS(base, cfg.TLSPolicy, "mcp", logger, meterProvider)
 	base = tcmetrics.WithHTTPClientMetricAttributes(base)
 	options := []otelhttp.Option{otelhttp.WithMeterProvider(meterProvider)}
-	if localTracing {
+	if cfg.TraceContextEnabled {
 		options = append(options,
 			otelhttp.WithTracerProvider(noop.NewTracerProvider()),
 			otelhttp.WithPropagators(propagation.NewCompositeTextMapPropagator()),
@@ -589,8 +605,8 @@ func buildMcpHTTPTransport(logger *slog.Logger, loggingCfg *runtimeconfig.Loggin
 		slog.String("transport", "forwarding_rt"),
 	)
 	base = tclog.NewRoundTripper(base, forwardingLogger, loggingCfg, tclog.ComponentMcpClient)
-	base = internal.NewForwardingRoundTripper(base, serverURL)
-	return internal.NewStaticHeadersRoundTripper(base, serverURL, extraHeaders, discoveryExtraHeaders), nil
+	base = internal.NewForwardingRoundTripper(base, binding.ServerURL)
+	return internal.NewStaticHeadersRoundTripper(base, binding.ServerURL, extraHeaders, discoveryExtraHeaders), nil
 }
 
 // originScopedRoundTripper keeps an MCP client certificate scoped to the
@@ -607,6 +623,14 @@ func (t *originScopedRoundTripper) RoundTrip(req *http.Request) (*http.Response,
 		return t.withClientCertificate.RoundTrip(req)
 	}
 	return t.withoutClientCertificate.RoundTrip(req)
+}
+
+func (t *originScopedRoundTripper) CloseIdleConnections() {
+	for _, base := range []http.RoundTripper{t.withClientCertificate, t.withoutClientCertificate} {
+		if pool, ok := base.(interface{ CloseIdleConnections() }); ok {
+			pool.CloseIdleConnections()
+		}
+	}
 }
 
 func sameURLOrigin(left *url.URL, right *url.URL) bool {

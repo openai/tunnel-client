@@ -3,6 +3,7 @@ package harpoon
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
 	"io"
@@ -21,6 +22,7 @@ import (
 	"github.com/openai/tunnel-client/pkg/config"
 	"github.com/openai/tunnel-client/pkg/oauth"
 	"github.com/openai/tunnel-client/pkg/runtimeharpoon"
+	"github.com/openai/tunnel-client/pkg/tlsconfig"
 	"github.com/openai/tunnel-client/pkg/transport"
 	"github.com/openai/tunnel-client/pkg/version"
 )
@@ -394,6 +396,37 @@ func TestCallTargetSupportsHTTPAndUnixSocket(t *testing.T) {
 
 		assertCallTargetTransport(t, "http://harpoon-http-callout-fixture", socketPath)
 	})
+}
+
+func TestHarpoonTLSMinimumOnHTTPSUnixSocket(t *testing.T) {
+	t.Parallel()
+	socket := shortSocketPath(t, "harpoon-tls-*.sock")
+	listener, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Skipf("unix socket unavailable: %v", err)
+	}
+	upstream := httptest.NewUnstartedServer(harpoonCalloutHandler(t))
+	require.NoError(t, upstream.Listener.Close())
+	upstream.Listener = listener
+	upstream.TLS = &tls.Config{MaxVersion: tls.VersionTLS12}
+	upstream.StartTLS()
+	t.Cleanup(upstream.Close)
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	registry, err := NewRegistry(logger, false, []Target{{
+		Label: "svc", BaseURL: mustParseURL(t, "https://127.0.0.1/callout"), UnixSocketPath: socket,
+	}})
+	require.NoError(t, err)
+	for _, minVersion := range []uint16{0, tls.VersionTLS13} {
+		cfg := &config.HarpoonConfig{TLSPolicy: tlsconfig.Policy{MinVersion: minVersion}}
+		server, err := NewServer(cfg, registry, nil, logger, WithHTTPTransport(upstream.Client().Transport))
+		require.NoError(t, err)
+		_, err = server.callTarget(t.Context(), callTargetRequest{Label: "svc", Method: http.MethodGet})
+		if minVersion == 0 {
+			require.NoError(t, err)
+		} else {
+			require.Error(t, err)
+		}
+	}
 }
 
 func TestCallTargetUsesDiscoveredOAuthUnixSocket(t *testing.T) {

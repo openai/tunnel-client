@@ -30,6 +30,7 @@ type doctorStatus string
 const (
 	doctorStatusPass doctorStatus = "PASS"
 	doctorStatusFail doctorStatus = "FAIL"
+	doctorStatusWarn doctorStatus = "WARN"
 	doctorStatusSkip doctorStatus = "SKIP"
 )
 
@@ -168,9 +169,13 @@ func runDoctor(fs *pflag.FlagSet, lookupEnv func(string) (string, bool)) doctorR
 	})
 	checks = append(checks, doctorCanonicalWebPropertiesChecks()...)
 
+	checks = append(checks, doctorTLSChecks(cfg)...)
 	mainBinding := cfg.MCP.MainChannelBinding()
 	if mainBinding != nil {
-		if mainBinding.ServerURL != nil {
+		switch {
+		case mainBinding.ServerURL != nil && !doctorTLSEnabled(cfg.MCP.TLSPolicy):
+			// Preserve the legacy GET and TCP reachability fallback unless the
+			// operator requested TLS diagnostics for this scope.
 			checks = append(checks, doctorCheck{
 				ID:      "mcp_target",
 				Status:  doctorStatusPass,
@@ -183,17 +188,9 @@ func runDoctor(fs *pflag.FlagSet, lookupEnv func(string) (string, bool)) doctorR
 				client := &http.Client{Transport: transport, Timeout: 2 * time.Second}
 				defer client.CloseIdleConnections()
 				checks = append(checks, doctorReachabilityCheck(client, mainBinding.ServerURL))
-				if cfg.MCP.DisableOAuthDiscovery {
-					checks = append(checks, doctorCheck{
-						ID:      "oauth_metadata",
-						Status:  doctorStatusSkip,
-						Summary: "OAuth discovery disabled by configuration",
-					})
-				} else {
-					checks = append(checks, doctorOAuthMetadataCheck(client, mainBinding.ServerURL, cfg.MCP.OAuthTrustedOrigins...))
-				}
+				checks = append(checks, doctorOAuthCheck(client, mainBinding.ServerURL, cfg.MCP))
 			}
-		} else {
+		case mainBinding.ServerURL == nil:
 			checks = append(checks, doctorCheck{
 				ID:      "mcp_target",
 				Status:  doctorStatusPass,
@@ -217,7 +214,17 @@ func runDoctor(fs *pflag.FlagSet, lookupEnv func(string) (string, bool)) doctorR
 	checks = append(checks, healthResult.Check)
 	checks = append(checks, doctorUICheck(cfg, healthResult.Check.Status))
 	checks = append(checks, doctorCodexCheck(lookupEnv))
-	return finalizeDoctorReport(checks, source)
+	report := finalizeDoctorReport(checks, source)
+	if report.Next != "" {
+		// Preserve explicit, validated TLS settings in the suggested run
+		// command without echoing arbitrary flags or credentials.
+		for _, name := range []string{"tls-min-version", "control-plane.tls-min-version", "mcp.tls-min-version", "harpoon.tls-min-version", "tls-warn-below"} {
+			if flag := fs.Lookup(name); flag != nil && flag.Changed {
+				report.Next += " --" + name + "=" + strings.TrimSpace(flag.Value.String())
+			}
+		}
+	}
+	return report
 }
 
 func finalizeDoctorReport(checks []doctorCheck, source config.ConfigSource) doctorReport {
@@ -434,6 +441,13 @@ func doctorReachabilityCheck(client *http.Client, serverURL *url.URL) doctorChec
 			"rerun: tunnel-client doctor",
 		},
 	}
+}
+
+func doctorOAuthCheck(client *http.Client, target *url.URL, cfg config.MCPConfig) doctorCheck {
+	if cfg.DisableOAuthDiscovery {
+		return doctorCheck{ID: "oauth_metadata", Status: doctorStatusSkip, Summary: "OAuth discovery disabled by configuration"}
+	}
+	return doctorOAuthMetadataCheck(client, target, cfg.OAuthTrustedOrigins...)
 }
 
 func doctorOAuthMetadataCheck(client *http.Client, serverURL *url.URL, trustedOrigins ...*url.URL) doctorCheck {

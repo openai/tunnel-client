@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -134,17 +135,25 @@ func TestRunEmbeddedMCPStubConfiguresMainChannel(t *testing.T) {
 		name      string
 		stateless bool
 		unix      bool
+		strict    bool
 	}{
 		{name: "Compatible"},
 		{name: "Stateless", stateless: true},
 		{name: "CompatibleUnix", unix: true},
 		{name: "StatelessUnix", stateless: true, unix: true},
+		{name: "CompatibleUnixTLSMinimum", unix: true, strict: true},
+		{name: "StatelessUnixTLSMinimum", stateless: true, unix: true, strict: true},
+		{name: "CompatibleTCPTLSMinimum", strict: true},
+		{name: "StatelessTCPTLSMinimum", stateless: true, strict: true},
 	} {
 		t.Run(mode.name, func(t *testing.T) {
 			t.Parallel()
 			var out bytes.Buffer
 			run := newRunCommand(func(string) (string, bool) { return "", false })
 			run.SetOut(&out)
+			if mode.strict {
+				require.NoError(t, run.Flags().Set("tls-min-version", "1.3"))
+			}
 			opts := runEmbeddedMCPStubOptions{
 				Enabled:       !mode.stateless,
 				Stateless:     mode.stateless,
@@ -179,7 +188,14 @@ func TestRunEmbeddedMCPStubConfiguresMainChannel(t *testing.T) {
 					return "", false
 				}
 			}, opts, stub)
+			if mode.strict && !mode.unix {
+				require.ErrorContains(t, err, "TLS minimum requires an HTTPS destination")
+				return
+			}
 			require.NoError(t, err)
+			if mode.strict {
+				require.Equal(t, uint16(tls.VersionTLS13), cfg.MCP.TLSPolicy.MinVersion)
+			}
 			binding := cfg.MCP.MainChannelBinding()
 			require.NotNil(t, binding)
 			require.NotNil(t, binding.ServerURL)
@@ -201,6 +217,8 @@ func TestRunEmbeddedMCPStubConfiguresMainChannel(t *testing.T) {
 			}
 			require.Contains(t, out.String(), "These are the embedded demo MCP/OAuth endpoints")
 			transport, err := tctransport.ApplyUnixSocketPath(http.DefaultTransport.(*http.Transport).Clone(), binding.UnixSocketPath)
+			require.NoError(t, err)
+			transport, err = tctransport.ApplyTLSPolicy(transport, cfg.MCP.TLSPolicy, binding.UnixSocketPath != "")
 			require.NoError(t, err)
 			httpClient := &http.Client{Transport: transport, Timeout: 5 * time.Second}
 			t.Cleanup(httpClient.CloseIdleConnections)

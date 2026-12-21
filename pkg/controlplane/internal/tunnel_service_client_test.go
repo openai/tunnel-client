@@ -719,7 +719,7 @@ func TestControlPlaneUsesProxy(t *testing.T) {
 		{
 			name: "integration unix socket bypasses proxy",
 			cfg:  explicitProxyConfig,
-			env:  map[string]string{tunnelIntegrationSocketEnv: "/tmp/tunnel-service.sock"},
+			env:  map[string]string{"TUNNEL_INTEGRATION_TUNNEL_SERVICE_SOCKET_PATH": "/tmp/tunnel-service.sock"},
 		},
 	}
 
@@ -1071,7 +1071,22 @@ func TestTunnelServiceClientPollAddsMitigationForTunnelServiceErrorCode(t *testi
 
 func TestTunnelServiceClientControlPlaneMTLS(t *testing.T) {
 	t.Parallel()
+	for _, tc := range []struct {
+		name               string
+		minimum, serverMax uint16
+	}{
+		{"default", 0, tls.VersionTLS12},
+		{"require TLS 1.3", tls.VersionTLS13, tls.VersionTLS13},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			testControlPlaneMTLS(t, tc.minimum, tc.serverMax)
+		})
+	}
+}
 
+func testControlPlaneMTLS(t *testing.T, minimum, serverMax uint16) {
+	t.Helper()
 	const (
 		tunnelID = "tunnel_0123456789abcdef0123456789abcdef"
 		apiKey   = "test-api-key"
@@ -1088,6 +1103,7 @@ func TestTunnelServiceClientControlPlaneMTLS(t *testing.T) {
 			http.Error(w, "missing client certificate", http.StatusUnauthorized)
 			return
 		}
+		assert.Equal(t, serverMax, r.TLS.Version)
 		if got := r.TLS.PeerCertificates[0].Subject.CommonName; got != "control-plane-client" {
 			http.Error(w, "unexpected client certificate", http.StatusUnauthorized)
 			return
@@ -1121,6 +1137,7 @@ func TestTunnelServiceClientControlPlaneMTLS(t *testing.T) {
 		ClientAuth:   tls.RequireAndVerifyClientCert,
 		ClientCAs:    material.caPool,
 		MinVersion:   tls.VersionTLS12,
+		MaxVersion:   serverMax,
 	}
 	server.StartTLS()
 	t.Cleanup(server.Close)
@@ -1131,6 +1148,7 @@ func TestTunnelServiceClientControlPlaneMTLS(t *testing.T) {
 		APIKey:            apiKey,
 		PollTimeout:       time.Second,
 		ClientCertificate: material.clientCertificate,
+		TLSPolicy:         tlsconfig.Policy{MinVersion: minimum},
 	}, &tlsconfig.Bundle{RootCAs: material.caPool}, newDiscardLogger(), &config.LoggingConfig{}, testMeterProvider)
 	require.NoError(t, err)
 
@@ -1152,6 +1170,48 @@ func TestTunnelServiceClientControlPlaneMTLS(t *testing.T) {
 	require.Equal(t, 1, seenPath["/v1/tunnels/"+url.PathEscape(tunnelID)])
 	require.Equal(t, 1, seenPath["/v1/tunnels/"+url.PathEscape(tunnelID)+"/poll"])
 	require.Equal(t, 1, seenPath["/v1/tunnels/"+url.PathEscape(tunnelID)+"/response"])
+}
+
+func TestControlPlaneTLSMinimumCoversRuntimeAndManagedCredentials(t *testing.T) {
+	t.Parallel()
+	var requests atomic.Int32
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	server.TLS = &tls.Config{MaxVersion: tls.VersionTLS12}
+	server.StartTLS()
+	t.Cleanup(server.Close)
+	roots := x509.NewCertPool()
+	roots.AddCert(server.Certificate())
+	newClient := func(minimum uint16) *TunnelServiceClient {
+		client, err := NewTunnelServiceClient(t.Context(), &config.ControlPlaneConfig{
+			BaseURL:   mustParseURL(t, server.URL),
+			TunnelID:  "test-tunnel",
+			APIKey:    "fixture-key",
+			TLSPolicy: tlsconfig.Policy{MinVersion: minimum},
+		}, &tlsconfig.Bundle{RootCAs: roots}, newDiscardLogger(), &config.LoggingConfig{}, testMeterProvider)
+		require.NoError(t, err)
+		client.managedCloudflareRetryAttempts = 1
+		client.responseRetryAttempts = 1
+		return client
+	}
+
+	_, _, err := newClient(0).Poll(t.Context(), 1)
+	require.NoError(t, err, "the default transport should still negotiate TLS 1.2")
+	require.Equal(t, int32(1), requests.Load())
+
+	strict := newClient(tls.VersionTLS13)
+	_, _, err = strict.Poll(t.Context(), 1)
+	require.Error(t, err)
+	_, err = strict.FetchTunnelMetadata(t.Context())
+	require.Error(t, err)
+	ctx := tunnelctx.ContextWithChannel(tunnelctx.ContextWithShardToken(t.Context(), "fixture-shard"), types.DefaultChannel)
+	_, err = strict.PostResponse(ctx, "request", types.NewNotificationAck(types.DefaultChannel, http.StatusOK, http.Header{}))
+	require.Error(t, err)
+	_, err = strict.FetchManagedCloudflareTunnel(t.Context())
+	require.Error(t, err)
+	require.Equal(t, int32(1), requests.Load(), "no authenticated request should reach the TLS 1.2 peer under a 1.3 minimum")
 }
 
 func TestResidencyControlPlaneOperationsRejectRedirects(t *testing.T) {

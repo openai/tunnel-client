@@ -166,28 +166,20 @@ func runTunnel(cmd *cobra.Command, lookupEnv func(string) (string, bool), embedd
 func loadRunConfig(cmd *cobra.Command, lookupEnv func(string) (string, bool), opts runEmbeddedMCPStubOptions, stub *devMCPStubInstance) (*config.Config, error) {
 	var cfg *config.Config
 	var err error
-	if opts.Stateless && stub != nil {
-		cfg, err = config.LoadFromFlagSetWithMainMCPServerURL(cmd.Flags(), lookupEnv, stub.MCPURL())
+	if stub != nil && (opts.Stateless || stub.UnixSocket != "") {
+		cfg, err = config.LoadFromFlagSetWithMainMCPServer(cmd.Flags(), lookupEnv, stub.MCPURL(), stub.UnixSocket)
 	} else {
 		cfg, err = config.LoadFromFlagSet(cmd.Flags(), lookupEnv)
 	}
 	if err != nil {
 		return nil, err
 	}
-	if stub != nil {
+	if stub != nil && opts.Stateless {
 		main := cfg.MCP.MainChannelBinding()
-		if stub.UnixSocket != "" {
-			main.UnixSocketPath = stub.UnixSocket
-			cfg.MCP.UnixSocketPath = stub.UnixSocket
-			main.HTTPProxy = nil
-			main.HTTPProxySource = config.ProxySourceIgnored
-		}
-		if opts.Stateless {
-			// The process-owned stub must not inherit proxies for external MCP targets.
-			main.HTTPProxy = nil
-			main.HTTPProxySource = config.ProxySourceNone
-			main.Stateless = true
-		}
+		// The process-owned stub must not inherit proxies for external MCP targets.
+		main.HTTPProxy = nil
+		main.HTTPProxySource = config.ProxySourceNone
+		main.Stateless = true
 	}
 	return cfg, nil
 }

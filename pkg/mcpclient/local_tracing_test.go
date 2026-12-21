@@ -29,7 +29,11 @@ func TestLocalTracingDoesNotInjectGlobalHTTPContext(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 	for _, enabled := range []bool{false, true} {
-		transport, err := buildMcpHTTPTransport(slog.New(slog.NewTextHandler(io.Discard, nil)), &runtimeconfig.LoggingConfig{}, sdkmetric.NewMeterProvider(), nil, nil, "", nil, mustParseURL(t, server.URL), nil, nil, enabled)
+		transport, err := buildMcpHTTPTransport(
+			slog.New(slog.NewTextHandler(io.Discard, nil)), &runtimeconfig.LoggingConfig{}, sdkmetric.NewMeterProvider(), nil,
+			runtimeconfig.MCPChannelBinding{ServerURL: mustParseURL(t, server.URL)},
+			&runtimeconfig.MCPConfig{TraceContextEnabled: enabled},
+		)
 		if err != nil {
 			t.Fatal(err)
 		}

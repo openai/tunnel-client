@@ -1,6 +1,7 @@
 package config
 
 import (
+	"crypto/tls"
 	"maps"
 	"os"
 	"path/filepath"
@@ -247,4 +248,25 @@ func lookupEnvMap(m map[string]string) func(string) (string, bool) {
 		val, ok := m[key]
 		return val, ok
 	}
+}
+
+func TestLoadAdminConfigTLS(t *testing.T) {
+	t.Parallel()
+	fs := pflag.NewFlagSet("admin", pflag.ContinueOnError)
+	RegisterAdminFlags(fs)
+	require.NoError(t, fs.Parse([]string{"--control-plane.tls-min-version=1.3", "--tls-warn-below=1.3"}))
+	lookup := lookupEnvMap(map[string]string{
+		"TUNNEL_CLIENT_TLS_MIN_VERSION":                 "1.2",
+		"CONTROL_PLANE_TLS_MIN_VERSION":                 "1.2",
+		"OPENAI_ADMIN_KEY":                              "test-admin-key",
+		"TUNNEL_INTEGRATION_TUNNEL_SERVICE_SOCKET_PATH": "/tmp/runtime-only.sock",
+	})
+	cfg, err := LoadAdminConfig(fs, lookup)
+	require.NoError(t, err)
+	require.Equal(t, uint16(tls.VersionTLS13), cfg.TLSPolicy.MinVersion)
+	require.Equal(t, uint16(tls.VersionTLS13), cfg.TLSPolicy.WarnBelow)
+	require.True(t, cfg.TLSPolicy.RequireTLSProxy)
+	require.NoError(t, fs.Set("control-plane.base-url", "http://localhost"))
+	_, err = LoadAdminConfig(fs, lookup)
+	require.ErrorContains(t, err, "control-plane.base-url")
 }

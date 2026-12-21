@@ -300,6 +300,9 @@ credential chain, including ECS task credentials. The role needs
 and refreshes it before expiry while serving `https://api.openai.com`.
 The same configuration is available under `control_plane.aws_identity_provider_id`
 and `control_plane.aws_service_account_id` in YAML.
+The [control-plane TLS minimum](#outbound-tls-versions) covers the STS
+request and the OpenAI token exchange. Check how the AWS SDK obtains its
+initial credentials separately.
 
 ## Commands
 
@@ -423,7 +426,8 @@ endpoint or selected mTLS endpoint; a matching ordinary endpoint upgrades to
 mTLS when certificates are configured. Conflicting origins, credentials, paths,
 query strings, fragments, and nonstandard ports are rejected. Control-plane
 redirects are not followed. Outbound proxy selection and CA bundles retain their
-existing settings; HTTP CONNECT proxies retain TLS to the selected endpoint.
+existing settings. HTTP CONNECT proxies retain TLS to the selected endpoint.
+A [global TLS minimum](#outbound-tls-versions) also requires TLS to the proxy.
 
 For example, this configuration selects the EU mTLS endpoint once service support
 is available; it does not make EU Tunnel service available today:
@@ -660,6 +664,54 @@ probe, protected-resource metadata, and authorization-server metadata hosted
 there. Startup discovery has no inbound ID, and discovery at separate trusted
 origins receives none. This setting does not forward an ID for OAuth shim
 `call_target` requests. Existing same-origin redirect restrictions still apply.
+
+## Outbound TLS versions
+
+By default, the client negotiates TLS 1.3 when available and still accepts
+TLS 1.2. Warnings are off. To audit real traffic, including OAuth refresh,
+start the runtime with `--tls-warn-below=1.3`. Once all paths are ready,
+restart with `--tls-min-version=1.3` to require TLS 1.3 or newer.
+
+| Flag | Environment | YAML or profile | Applies to |
+| --- | --- | --- | --- |
+| `--tls-min-version` | `TUNNEL_CLIENT_TLS_MIN_VERSION` | `tls_min_version` | All three scopes and their proxies |
+| `--control-plane.tls-min-version` | `CONTROL_PLANE_TLS_MIN_VERSION` | `control_plane.tls_min_version` | OpenAI polling, response uploads, metadata, authentication and management calls |
+| `--mcp.tls-min-version` | `MCP_TLS_MIN_VERSION` | `mcp.tls_min_version` | All HTTP MCP channels and OAuth discovery |
+| `--harpoon.tls-min-version` | `HARPOON_TLS_MIN_VERSION` | `harpoon.tls_min_version` | Allowlisted REST calls and OAuth requests forwarded through Harpoon |
+| `--tls-warn-below` | `TUNNEL_CLIENT_TLS_WARN_BELOW` | `tls_warn_below` | Warn on successful handshakes below this version without blocking traffic |
+
+Use `1.2` or `1.3` for each setting. Omit unused settings. Empty values are
+invalid. Flags override environment variables, which override YAML for the
+**same key**. A scoped minimum can raise the global minimum. A lower value
+fails configuration validation. The client never retries below the effective
+minimum.
+
+For example, add these keys to an existing profile to require TLS 1.3 for
+both MCP discovery and token refresh through Harpoon while auditing the
+control plane. Merge the keys into any existing sections.
+
+```yaml
+tls_warn_below: "1.3"
+mcp:
+  tls_min_version: "1.3"
+harpoon:
+  tls_min_version: "1.3"
+```
+
+- An explicit minimum, even `1.2`, requires HTTPS for network destinations in
+  scope, including loopback and redirects. Stdio, in-memory transports and
+  plaintext HTTP over Unix sockets have no TLS handshake.
+- A global minimum also requires any selected proxy to use HTTPS. A scoped
+  minimum alone permits HTTP CONNECT to an HTTPS destination. With an HTTPS
+  proxy, both the proxy and destination TLS handshakes must meet the minimum.
+- Verify upstream connections made by TLS-terminating proxies and load
+  balancers separately. These settings do not govern the local health listener,
+  `cloudflared`, browser sign-in or OAuth requests made outside the client.
+
+See [TLS checks and metrics](troubleshooting.md#tls-checks-and-metrics) for
+validation steps. Upgrade each client before adding new keys to its profile.
+Before rolling back to an older client, remove unsupported flags and keys
+and account for the loss of client-side enforcement.
 
 ## TLS trust (custom CA bundle)
 
@@ -1131,6 +1183,7 @@ later OAuth discovery commands or registry mutations.
   - Flag: `--harpoon.allow-plaintext-http`
   - Env: `HARPOON_ALLOW_PLAINTEXT_HTTP`
   - Default: `false`
+  - Leave disabled when setting a global or Harpoon TLS minimum.
   - OAuth-discovered protected-resource targets use this same policy. For a
     trusted HTTP loopback MCP endpoint, prefer HTTPS or explicitly enable this
     setting so its PRMD source target can be registered.
@@ -1532,6 +1585,8 @@ exits. Never overlap [stdio instances for the same tunnel](#stdio-deployment-lim
 
 Used with `tunnel-client admin tunnels ...`:
 
+- **Outbound TLS** — Use the [global or control-plane minimum](#outbound-tls-versions)
+  flag or its environment variable.
 - **Admin key**
   - Flag: `--admin-key` (accepts raw value, `env:VAR`, or `file:/path`)
   - Env: `OPENAI_ADMIN_KEY`

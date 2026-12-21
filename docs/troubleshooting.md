@@ -16,6 +16,58 @@
 - **"MCP server URL is required"**
   - Set `MCP_SERVER_URL` or `--mcp.server-url=...`.
 
+## TLS checks and metrics
+
+Run the full client with the same profile, proxy, CA bundle and client
+certificates as the deployment. Replace `production` with your profile name.
+
+```sh
+tunnel-client doctor --profile production --tls-warn-below=1.3 --explain
+```
+
+The warning flag or a [global minimum](configuration.md#outbound-tls-versions)
+enables `control_plane_tls` and `mcp_tls_<channel>` checks. A control-plane or
+MCP minimum enables the corresponding checks. The TLS probes use a GET for
+the main MCP endpoint and HEAD for other HTTPS origins. They send no API
+keys and do not poll. An HTTP 401 can still confirm a successful TLS
+handshake. A TCP connection alone cannot.
+
+Doctor refuses to probe an HTTPS proxy route that uses a client certificate
+for the destination. The proxy could request that certificate during its own
+TLS handshake. This diagnostic safeguard does not change runtime behavior.
+Verify that the proxy is trusted to receive the certificate before using
+that route.
+
+- `WARN` is advisory. Check for an older negotiated version or plaintext HTTP.
+- `FAIL` means the probe failed, even if the TCP port was reachable.
+- `SKIP` provides no evidence of TLS support.
+
+To verify the remaining paths, start the runtime with the same settings,
+confirm polling, make a read-only tool call, and exercise token refresh if
+used. This covers calls the preflight does not make, such as Harpoon requests
+and workload authentication. Inspect the runtime's Prometheus counters at
+`/metrics`.
+
+| Counter | What to check |
+| --- | --- |
+| `tunnel_client_tls_handshakes_total` | Successful handshakes by `scope` and negotiated `version`. Look for increases with `version="1.2"` before enforcing 1.3. |
+| `tunnel_client_tls_handshake_failures_total` | Failed handshakes by `scope`, `reason` and configured `min_version`. Check both proxy and destination TLS settings and certificate trust. |
+
+Check `scope` to distinguish `control_plane`, `mcp`, `harpoon` and
+`proxy_health`. The latter covers the full client's checks of HTTPS proxies.
+An unset minimum appears as `default`. Failure reasons include
+`protocol_version`, `certificate`, `timeout`, `canceled` and `other`.
+
+Counts are per handshake. Multiple requests can reuse one connection, and
+an HTTPS proxy can add a second handshake on the same route. The runtime
+logs `TLS version below configured warning threshold` once per transport
+with `scope`, `negotiated` and `threshold`. The counters keep updating even
+when repeated warnings are suppressed.
+
+With a 1.3 minimum, a TLS 1.2-only server fails the handshake before it
+receives an HTTP request. The client cannot infer the server's highest
+supported version from a failed handshake alone.
+
 ## DNS failures and Android / Termux
 
 The first DNS failure on a control-plane transport produces a
