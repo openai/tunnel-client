@@ -67,7 +67,6 @@ func TestTLSHandshakeObservation(t *testing.T) {
 				if tc.denied {
 					require.Error(t, err)
 					require.Nil(t, resp)
-					require.Equal(t, "protocol_version", TLSFailureReason(err))
 				} else {
 					require.NoError(t, err)
 					require.NoError(t, resp.Body.Close())

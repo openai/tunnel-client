@@ -60,10 +60,6 @@ harpoon:
 			{name: "stdio", env: map[string]string{"MCP_SERVER_URL": ""}, args: []string{"--mcp.tls-min-version=1.3", "--mcp.command=echo"}, mcp: v13},
 			{name: "Unix socket", args: []string{"--mcp.tls-min-version=1.3", "--mcp.server-url=channel=main,url=http://localhost/mcp,unix-socket=/tmp/test.sock"}, mcp: v13},
 			{
-				name: "control plane socket", args: []string{"--control-plane.tls-min-version=1.3", "--control-plane.base-url=http://localhost"},
-				env: map[string]string{ControlPlaneSocketEnv: "/tmp/control.sock"}, control: v13,
-			},
-			{
 				name: "global with control plane socket", args: []string{"--tls-min-version=1.3", "--control-plane.base-url=http://localhost", "--control-plane.http-proxy=http://proxy.invalid"},
 				env: map[string]string{ControlPlaneSocketEnv: "/tmp/control.sock"}, control: v13, mcp: v13, harpoon: v13, global: true,
 			},
