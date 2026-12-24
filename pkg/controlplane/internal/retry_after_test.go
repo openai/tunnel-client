@@ -87,10 +87,8 @@ func TestPollerUnauthorizedBackoff(t *testing.T) {
 		require.Equal(t, 10*time.Second, bound)
 		return time.Second
 	}
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
 	waits := 0
-	p.retrySleep = func(ctx context.Context, delay time.Duration) bool {
+	p.retrySleep = func(_ context.Context, delay time.Duration) bool {
 		waits++
 		require.Equal(t, steps[calls-1].wait, delay, "poll %d", calls)
 		d := health.Snapshot(time.Now()).Details.(healthstate.PollingDetails)
@@ -99,13 +97,9 @@ func TestPollerUnauthorizedBackoff(t *testing.T) {
 		if calls == 3 {
 			key = "renewed"
 		}
-		if calls == len(steps) {
-			cancel()
-			return sleepWithContext(ctx, delay)
-		}
-		return true
+		return calls < len(steps)
 	}
-	p.Run(ctx)
+	p.Run(t.Context())
 	require.Equal(t, len(steps), calls)
 	require.Equal(t, calls, lookups)
 	require.Equal(t, calls-3, waits)
