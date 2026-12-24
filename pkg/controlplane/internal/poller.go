@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math/rand/v2"
 	"net"
+	"net/http"
 	"time"
 
 	"github.com/jpillora/backoff"
@@ -46,6 +48,9 @@ type poller struct {
 	fetcher        controlplane.Fetcher
 	logger         *slog.Logger
 	backoff        *backoff.Backoff
+	authBackoff    *backoff.Backoff
+	authJitter     func(time.Duration) time.Duration
+	authRetryAt    time.Time
 	queueFullDelay time.Duration
 	pollTimeout    time.Duration
 	pollGuardrail  time.Duration
@@ -95,6 +100,10 @@ func NewPoller(q queue, fetcher controlplane.Fetcher, logger *slog.Logger, meter
 			Factor: 2,
 			Jitter: true,
 		},
+		// Keep jitter additive even at the cap. Backoff.Jitter can select
+		// delays all the way down to Min and eventually clips to Max.
+		authBackoff:    &backoff.Backoff{Min: 30 * time.Second, Max: 5 * time.Minute, Factor: 2},
+		authJitter:     rand.N[time.Duration],
 		queueFullDelay: defaultQueueFullDelay,
 		pollTimeout:    pollTimeout,
 		pollGuardrail:  pollDeadlineGuardrail,
@@ -123,6 +132,10 @@ func (p *poller) Run(ctx context.Context) {
 		p.logger.InfoContext(ctx, "poller stopped")
 	}()
 
+	// A canceled wait must not let a restart of this poller bypass a 401.
+	if remaining := time.Until(p.authRetryAt); remaining > 0 && !p.waitForRetry(ctx, remaining) {
+		return
+	}
 	for {
 		select {
 		case <-ctx.Done():
@@ -158,18 +171,23 @@ func (p *poller) Run(ctx context.Context) {
 			}
 			p.hadPollError = true
 			p.metrics.pollErrors.Add(ctx, 1, metric.WithAttributes(attribute.String(attributeKeyErrorKind, pollErrorKind(err))))
-			delay := p.backoff.Duration()
-			var statusErr *APIStatusError
-			if errors.As(err, &statusErr) {
-				retryAfter, hasRetryAfter := statusErr.RetryAfter()
-				delay = retryDelay(delay, retryAfter, hasRetryAfter)
+			statusErr, _ := errors.AsType[*APIStatusError](err)
+			retryAfter, hasRetryAfter := statusErr.RetryAfter()
+			logErr := err
+			var delay time.Duration
+			if statusErr != nil && statusErr.StatusCode() == http.StatusUnauthorized {
+				delay = retryDelay(p.authBackoff.Duration(), retryAfter, hasRetryAfter) + p.authJitter(10*time.Second)
+				statusErr = statusErr.authErrorForLog()
+				logErr = statusErr
+			} else {
+				delay = retryDelay(p.backoff.Duration(), retryAfter, hasRetryAfter)
 			}
 			requestIDValue := tunnelServiceRequestID.String()
 			if requestIDValue == "" {
 				requestIDValue = "missing_request_id"
 			}
 			attrs := []any{
-				slog.String("error", tclog.ErrorForLog(err)),
+				slog.String("error", tclog.ErrorForLog(logErr)),
 				slog.Int64("retry_in_ms", delay.Milliseconds()),
 				slog.String(tclog.FieldTunnelServiceRequestID, requestIDValue),
 			}
@@ -196,8 +214,12 @@ func (p *poller) Run(ctx context.Context) {
 				p.logger.WarnContext(ctx, "poll failed; backing off", attrs...)
 			}
 			category, code := healthFailure(err)
-			p.health.Failed(time.Now(), category, code, delay)
+			failedAt := time.Now()
+			p.health.Failed(failedAt, category, code, delay)
 			if !p.waitForRetry(ctx, delay) {
+				if code == http.StatusUnauthorized {
+					p.authRetryAt = failedAt.Add(delay)
+				}
 				return
 			}
 			continue
@@ -213,6 +235,7 @@ func (p *poller) Run(ctx context.Context) {
 		}
 
 		p.backoff.Reset()
+		p.authBackoff.Reset()
 		p.metrics.lastSuccessUnixSeconds.Store(time.Now().Unix())
 		p.health.Succeeded(time.Now())
 
@@ -271,6 +294,18 @@ func (p *poller) Run(ctx context.Context) {
 			slog.Int("commands_enqueued", enqueued),
 		)
 	}
+}
+
+// A rejection body can echo credentials. Retain only recognized codes and
+// locally generated guidance, without changing the error returned by Poll.
+func (e APIStatusError) authErrorForLog() *APIStatusError {
+	e.info.Body, e.info.Message = "", ""
+	if e.Code() == "certificate_required" {
+		e.info.Message = "missing client certificate"
+	} else if e.Mitigation() == "" {
+		e.info.Code = ""
+	}
+	return &e
 }
 
 func (p *poller) enqueue(ctx context.Context, cmd controlplane.PolledCommand) bool {

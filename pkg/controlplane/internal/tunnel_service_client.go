@@ -64,7 +64,6 @@ type TunnelServiceClient struct {
 	metadataEndpoint               *url.URL
 	managedCloudflareEndpoint      *url.URL
 	logger                         *slog.Logger
-	tunnelID                       types.TunnelID
 	userAgent                      string
 	pollTimeout                    time.Duration
 	initialPollTimeout             time.Duration
@@ -164,7 +163,6 @@ func NewTunnelServiceClient(ctx context.Context, cfg *runtimeconfig.ControlPlane
 		metadataEndpoint:               endpoint(""),
 		managedCloudflareEndpoint:      endpoint("/cloudflare/runtime"),
 		logger:                         logger,
-		tunnelID:                       cfg.TunnelID,
 		userAgent:                      version.UserAgent,
 		pollTimeout:                    pollTimeout,
 		initialPollTimeout:             cfg.InitialPollTimeoutOrDefault(),
@@ -187,7 +185,6 @@ func NewTunnelServiceClient(ctx context.Context, cfg *runtimeconfig.ControlPlane
 		client.secretClient.CheckRedirect = stopRedirect
 	}
 	logger.InfoContext(ctx, "TunnelServiceClient created",
-		slog.String("tunnel_id", client.tunnelID.String()),
 		slog.Int64("poll_timeout_ms", pollTimeoutMilliseconds(pollTimeout)),
 		slog.Int64("poll_deadline_guardrail_ms", pollGuardrail.Milliseconds()),
 		slog.Int64("poll_deadline_ms", pollDeadline.Milliseconds()),

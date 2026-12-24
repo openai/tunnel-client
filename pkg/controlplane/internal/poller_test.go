@@ -937,25 +937,25 @@ func TestPollerLogsAPIStatusErrorDetails(t *testing.T) {
 				info: apierror.Info{
 					Code:    "certificate_required",
 					Type:    "invalid_request_error",
-					Message: "missing client certificate",
+					Message: "credential echoed by server",
 				},
 			},
 			nil,
 		},
 		cancel: cancel,
 	}
-	poller, err := NewPoller(queue, fetcher, logger, meterProvider.Meter("test"), 25*time.Millisecond, 0, time.Millisecond, 2*time.Millisecond)
+	runner, err := NewPoller(queue, fetcher, logger, meterProvider.Meter("test"), 25*time.Millisecond, 0, time.Millisecond, 2*time.Millisecond)
 	if err != nil {
 		t.Fatalf("new poller: %v", err)
 	}
 
-	var wg sync.WaitGroup
-	wg.Go(func() {
-		poller.Run(ctx)
-	})
-	wg.Wait()
+	runner.(*poller).retrySleep = func(context.Context, time.Duration) bool { return true }
+	runner.Run(ctx)
 
 	logs := output.String()
+	if strings.Contains(logs, "credential echoed by server") {
+		t.Fatal("poller logged the contents of a 401 response")
+	}
 	for _, want := range []string{
 		"status_code=401",
 		"status=\"401 Unauthorized\"",

@@ -11,6 +11,7 @@ import (
 	"net/http/httptrace"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/jpillora/backoff"
@@ -18,10 +19,119 @@ import (
 
 	"github.com/openai/tunnel-client/pkg/config"
 	"github.com/openai/tunnel-client/pkg/controlplane"
+	"github.com/openai/tunnel-client/pkg/healthstate"
 	tclog "github.com/openai/tunnel-client/pkg/log"
 	"github.com/openai/tunnel-client/pkg/tunnelctx"
 	"github.com/openai/tunnel-client/pkg/types"
 )
+
+func TestPollerUnauthorizedBackoff(t *testing.T) {
+	t.Parallel()
+
+	// One provider lookup and one GET per attempt. Changing the token alone
+	// must not restart the streak if the new token is also rejected.
+	steps := []struct {
+		status     int
+		retryAfter string
+		wait       time.Duration
+	}{
+		{204, "", 0}, // learn a route
+		{401, "", 31 * time.Second},
+		{401, "1", 61 * time.Second},
+		{401, "", 121 * time.Second},
+		{401, "", 241 * time.Second},
+		{401, "", 301 * time.Second},
+		{401, "", 301 * time.Second},
+		{200, "", 0},
+		{401, "45", 46 * time.Second},
+		{403, "", 200 * time.Millisecond},
+		{429, "", 400 * time.Millisecond},
+		{503, "", 800 * time.Millisecond},
+		{0, "", 1600 * time.Millisecond}, // transport error
+		{401, "invalid", 61 * time.Second},
+		{204, "", 0},
+		{401, "", 31 * time.Second},
+	}
+	calls, lookups := 0, 0
+	key := "first"
+	client := newRoutingTestClient(t, "https://control-plane.example", "cli-tunnel", func(req *http.Request) (*http.Response, error) {
+		require.Less(t, calls, len(steps))
+		require.Equal(t, http.MethodGet, req.Method)
+		require.Equal(t, "/v1/tunnels/cli-tunnel/poll", req.URL.Path)
+		require.Equal(t, "Bearer "+key, req.Header.Get("Authorization"))
+		if calls > 0 {
+			require.Equal(t, "opaque", req.Header.Get(routingTestTokenHeader))
+		}
+		step := steps[calls]
+		calls++
+		if step.status == 0 {
+			return nil, errors.New("transport failure")
+		}
+		headers := http.Header{"Retry-After": {step.retryAfter}}
+		if calls == 1 {
+			headers.Set(routingTestTokenHeader, "opaque")
+		}
+		return routingTestResponse(req, step.status, headers, `{"commands":[]}`), nil
+	})
+	client.client.Transport.(*controlPlaneRoundTripper).bearerToken = func(context.Context) (string, error) {
+		lookups++
+		return key, nil
+	}
+	health := controlplane.NewPollHealth(nil)
+	runner, err := NewPoller(&chanQueue{ch: make(chan controlplane.PolledCommand, 1)}, client,
+		newDiscardLogger(), testMeterProvider.Meter("test"), time.Second, 0, 0, 0, health)
+	require.NoError(t, err)
+	p := runner.(*poller)
+	p.backoff.Jitter = false
+	p.authJitter = func(bound time.Duration) time.Duration {
+		require.Equal(t, 10*time.Second, bound)
+		return time.Second
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	waits := 0
+	p.retrySleep = func(ctx context.Context, delay time.Duration) bool {
+		waits++
+		require.Equal(t, steps[calls-1].wait, delay, "poll %d", calls)
+		d := health.Snapshot(time.Now()).Details.(healthstate.PollingDetails)
+		require.Equal(t, steps[calls-1].status, d.HTTPStatus)
+		require.Equal(t, delay, d.NextRetry.Sub(*d.LastError))
+		if calls == 3 {
+			key = "renewed"
+		}
+		if calls == len(steps) {
+			cancel()
+			return sleepWithContext(ctx, delay)
+		}
+		return true
+	}
+	p.Run(ctx)
+	require.Equal(t, len(steps), calls)
+	require.Equal(t, calls, lookups)
+	require.Equal(t, calls-3, waits)
+}
+
+func TestPollerUnauthorizedWaitSurvivesRestart(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		calls := 0
+		client := newRoutingTestClient(t, "https://control-plane.example", "cli-tunnel", func(req *http.Request) (*http.Response, error) {
+			calls++
+			return testHTTPResponse(req, http.StatusUnauthorized, http.Header{"Retry-After": {"600"}}), nil
+		})
+		runner, err := NewPoller(&chanQueue{ch: make(chan controlplane.PolledCommand, 1)}, client,
+			newDiscardLogger(), testMeterProvider.Meter("test"), time.Second, 0, 0, 0)
+		require.NoError(t, err)
+		runner.(*poller).authJitter = func(time.Duration) time.Duration { return 0 }
+		start := time.Now()
+		for _, seconds := range []int{1, 59, 61} {
+			ctx, cancel := context.WithDeadline(t.Context(), start.Add(time.Duration(seconds)*time.Second))
+			runner.Run(ctx)
+			cancel()
+			require.Equal(t, 1+seconds/60, calls, "after %d seconds", seconds)
+		}
+	})
+}
 
 func TestPollerRetryHonorsRetryAfter(t *testing.T) {
 	t.Parallel()

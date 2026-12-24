@@ -780,6 +780,11 @@ and validated upstream parent handoff and service queue/poll carrier support.
   excessive values, and never wait past cancellation or the command deadline.
 - Treat `401` and `403` as authentication or authorization failures that need
   operator action instead of a tight retry loop.
+  For poll `401` responses, the Go client waits 30 seconds, then 1, 2, 4,
+  and finally 5 minutes per retry. It applies a valid `Retry-After` as a
+  minimum (capped at 1 minute), then adds up to 10 seconds of jitter.
+  A successful poll (`200` or `204`) resets this delay. After replacing a
+  static API key, restart the client to use it immediately.
 - A response POST can return `404` when the request has already been fulfilled
   or is no longer pending. Treat that command as terminal and do not replay
   the MCP operation.
