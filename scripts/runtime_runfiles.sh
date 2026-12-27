@@ -105,14 +105,15 @@ runtime_declared_python_home() {
   if [[ -f "${manifest}" ]]; then
     while IFS=' ' read -r logical_path physical_path; do
       case "${logical_path}" in
-        */lib/python*/encodings/__init__.py)
-          if [[ -f "${physical_path}" ]]; then
-            python_home="$(dirname "$(dirname "$(dirname "$(dirname "${physical_path}")")")")"
-            printf '%s\n' "${python_home}"
-            return 0
-          fi
-          ;;
+        */lib/python*/encodings) encodings_path="${physical_path}/__init__.py" ;;
+        */lib/python*/encodings/__init__.py) encodings_path="${physical_path}" ;;
+        *) continue ;;
       esac
+      if [[ -f "${encodings_path}" ]]; then
+        python_home="$(dirname "$(dirname "$(dirname "$(dirname "${encodings_path}")")")")"
+        printf '%s\n' "${python_home}"
+        return 0
+      fi
     done <"${manifest}"
   fi
   echo "declared runtime Python stdlib is missing from runfiles" >&2
